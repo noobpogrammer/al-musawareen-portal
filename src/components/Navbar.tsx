@@ -9,7 +9,7 @@ import {
   ChevronDown, 
   Menu, 
   X, 
-  LogOut 
+  LogOut
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -38,6 +38,7 @@ export default function Navbar({
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [publicSection, setPublicSection] = useState<string | null>(null);
 
   const notifRef = useRef<HTMLDivElement>(null);
   const accountRef = useRef<HTMLDivElement>(null);
@@ -71,64 +72,52 @@ export default function Navbar({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const handleLogoClick = () => {
-    if (activeView === 'public') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } else {
-      setActiveView('public');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-    setIsMobileMenuOpen(false);
-  };
+  useEffect(() => {
+    if (activeView !== 'public' || !publicSection) return;
+    document.getElementById(publicSection)?.scrollIntoView({ behavior: 'smooth' });
+    setPublicSection(null);
+  }, [activeView, publicSection]);
 
-  const handleAboutClick = () => {
+  const closeMenus = () => {
     setIsMobileMenuOpen(false);
-    if (activeView !== 'public') {
-      setActiveView('public');
-      setTimeout(() => {
-        const el = document.getElementById('about');
-        el?.scrollIntoView({ behavior: 'smooth' });
-      }, 100);
-    } else {
-      const el = document.getElementById('about');
-      el?.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
-
-  const handleOurWorkClick = () => {
-    setIsMobileMenuOpen(false);
-    if (activeView !== 'public') {
-      setActiveView('public');
-      setTimeout(() => {
-        const el = document.getElementById('our-work');
-        el?.scrollIntoView({ behavior: 'smooth' });
-      }, 100);
-    } else {
-      const el = document.getElementById('our-work');
-      el?.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
-
-  const handleContactClick = () => {
-    setIsMobileMenuOpen(false);
-    if (activeView !== 'public') {
-      setActiveView('public');
-      setTimeout(() => {
-        const el = document.getElementById('contact');
-        el?.scrollIntoView({ behavior: 'smooth' });
-      }, 100);
-    } else {
-      const el = document.getElementById('contact');
-      el?.scrollIntoView({ behavior: 'smooth' });
-    }
+    setIsAccountMenuOpen(false);
+    setIsNotifOpen(false);
   };
 
   const handleNavigate = (view: string) => {
+    closeMenus();
+    setPublicSection(null);
     setActiveView(view);
-    setIsMobileMenuOpen(false);
-    setIsAccountMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  const handlePublicSection = (sectionId: string) => {
+    closeMenus();
+    if (activeView !== 'public') setActiveView('public');
+    setPublicSection(sectionId);
+  };
+
+  const signOut = () => {
+    closeMenus();
+    onLogout();
+  };
+
+  const portalView = currentUser?.role === 'admin' ? 'admin' : 'submit';
+  const navigation = [
+    { id: 'home', label: t.home, onClick: () => handleNavigate('public'), current: activeView === 'public' },
+    { id: 'about', label: t.aboutNav, onClick: () => handlePublicSection('about') },
+    { id: 'gallery', label: t.galleryTitle, onClick: () => handlePublicSection('our-work') },
+    { id: 'contact', label: t.contactNav, onClick: () => handlePublicSection('contact') },
+  ];
+
+  if (currentUser) {
+    navigation.push({
+      id: 'portal',
+      label: portalView === 'admin' ? t.admin : t.myPortal,
+      onClick: () => handleNavigate(portalView),
+      current: activeView === portalView || (portalView === 'submit' && activeView === 'sharaf'),
+    });
+  }
 
   const getShortName = (fullName?: string) => {
     if (!fullName) return 'Member';
@@ -145,82 +134,27 @@ export default function Navbar({
         <div className="flex items-center gap-6 md:gap-10">
           <button
             type="button"
-            onClick={handleLogoClick}
+            onClick={() => handleNavigate('public')}
             className="flex items-center cursor-pointer hover:opacity-90 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-[#BA8332] rounded-sm py-1"
             aria-label="Al Musawareen Home"
           >
             <Logo variant="reversed" className="h-8 sm:h-9 md:h-[44px] lg:h-[48px] w-auto transition-all" />
           </button>
 
-          {/* Desktop Nav Links */}
-          <nav className="hidden md:flex items-center gap-6 lg:gap-8 font-sans text-sm">
-            <button
-              type="button"
-              onClick={() => handleNavigate('public')}
-              className={`transition-colors cursor-pointer py-1 ${
-                activeView === 'public'
+          <nav aria-label={t.siteNavigation} className="hidden md:flex items-center gap-6 lg:gap-8 font-sans text-sm">
+            {navigation.map(item => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.onClick}
+                aria-current={item.current ? 'page' : undefined}
+                className={`transition-colors cursor-pointer py-1 ${item.current
                   ? 'text-[#BA8332] font-semibold'
-                  : 'text-[#FAF4E8]/85 font-medium hover:text-[#BA8332]'
-              }`}
-            >
-              {t.home || 'Home'}
-            </button>
-
-            {/* About Link */}
-            <button
-              type="button"
-              onClick={handleAboutClick}
-              className="font-medium text-[#FAF4E8]/85 hover:text-[#BA8332] transition-colors cursor-pointer py-1"
-            >
-              {t.aboutNav || 'About'}
-            </button>
-
-            {/* Public Section Links */}
-            <button
-              type="button"
-              onClick={handleOurWorkClick}
-              className="font-medium text-[#FAF4E8]/85 hover:text-[#BA8332] transition-colors cursor-pointer py-1"
-            >
-              {t.galleryTitle || 'Our Work'}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleContactClick}
-              className="font-medium text-[#FAF4E8]/85 hover:text-[#BA8332] transition-colors cursor-pointer py-1"
-            >
-              Contact
-            </button>
-
-            {/* If Admin Logged In */}
-            {currentUser?.role === 'admin' && (
-              <button
-                type="button"
-                onClick={() => handleNavigate('admin')}
-                className={`transition-colors cursor-pointer py-1 ${
-                  activeView === 'admin'
-                    ? 'text-[#BA8332] font-semibold'
-                    : 'text-[#FAF4E8]/85 font-medium hover:text-[#BA8332]'
-                }`}
+                  : 'text-[#FAF4E8]/85 font-medium hover:text-[#BA8332]'}`}
               >
-                {t.admin || 'Admin'}
+                {item.label}
               </button>
-            )}
-
-            {/* If Regular Member Logged In */}
-            {currentUser && currentUser.role !== 'admin' && (
-              <button
-                type="button"
-                onClick={() => handleNavigate('submit')}
-                className={`transition-colors cursor-pointer py-1 ${
-                  activeView === 'submit' || activeView === 'sharaf'
-                    ? 'text-[#BA8332] font-semibold'
-                    : 'text-[#FAF4E8]/85 font-medium hover:text-[#BA8332]'
-                }`}
-              >
-                My Portal
-              </button>
-            )}
+            ))}
           </nav>
         </div>
 
@@ -248,14 +182,18 @@ export default function Navbar({
               </button>
             </div>
           ) : (
-            /* Authenticated Member Actions (Desktop) */
-            <div className="hidden md:flex items-center gap-4">
+            /* Authenticated Member Actions */
+            <div className="flex items-center gap-4">
               {/* Notification Bell (Admin / HR) */}
               {(currentUser.role === 'admin' || hasRole(currentUser, 'coordinator')) && (
                 <div className="relative" ref={notifRef}>
                   <button
                     type="button"
-                    onClick={() => setIsNotifOpen(!isNotifOpen)}
+                    onClick={() => {
+                      setIsNotifOpen(!isNotifOpen);
+                      setIsMobileMenuOpen(false);
+                      setIsAccountMenuOpen(false);
+                    }}
                     className="p-2 text-[#FAF4E8]/90 hover:text-[#BA8332] hover:bg-white/10 rounded-md transition-colors relative cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#BA8332]"
                     aria-label="Notifications"
                     aria-expanded={isNotifOpen}
@@ -270,7 +208,7 @@ export default function Navbar({
 
                   {/* Notification Dropdown Popover */}
                   {isNotifOpen && (
-                    <div className="absolute right-0 mt-3 w-80 sm:w-96 bg-[#FDFAF3] text-[#3A1A14] border border-[#5C130F]/30 shadow-xl rounded-md z-50 p-4 space-y-3 font-sans animate-fadeIn">
+                    <div className="absolute right-0 mt-3 w-[min(20rem,calc(100vw-5rem))] sm:w-96 bg-[#FDFAF3] text-[#3A1A14] border border-[#5C130F]/30 shadow-xl rounded-md z-50 p-4 space-y-3 font-sans animate-fadeIn">
                       <div className="flex justify-between items-center border-b border-[#5C130F]/15 pb-2">
                         <h4 className="font-serif font-bold text-sm text-[#5C130F] flex items-center gap-1.5">
                           <Bell className="w-4 h-4 text-[#BA8332]" />
@@ -331,7 +269,7 @@ export default function Navbar({
               )}
 
               {/* Account Dropdown Trigger */}
-              <div className="relative" ref={accountRef}>
+              <div className="relative hidden md:block" ref={accountRef}>
                 <button
                   type="button"
                   onClick={() => setIsAccountMenuOpen(!isAccountMenuOpen)}
@@ -371,10 +309,7 @@ export default function Navbar({
                     <div className="border-t border-[#5C130F]/15 pt-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          setIsAccountMenuOpen(false);
-                          onLogout();
-                        }}
+                        onClick={signOut}
                         className="flex items-center gap-2 w-full px-2 py-1.5 text-xs font-sans font-semibold text-[#5C130F] hover:bg-[#5C130F]/10 rounded-sm transition-colors text-left cursor-pointer"
                       >
                         <LogOut className="w-3.5 h-3.5" />
@@ -387,32 +322,14 @@ export default function Navbar({
             </div>
           )}
 
-          {/* MOBILE CONTROLS (Bell + Hamburger) */}
-          <div className="flex md:hidden items-center gap-2">
-            {/* Mobile Notification Bell */}
-            {currentUser && (currentUser.role === 'admin' || hasRole(currentUser, 'coordinator')) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setIsNotifOpen(!isNotifOpen);
-                  setIsMobileMenuOpen(false);
-                }}
-                className="p-1.5 text-[#FAF4E8] hover:bg-white/10 rounded-md transition-colors relative cursor-pointer"
-                aria-label="Notifications"
-              >
-                <Bell className="w-5 h-5" />
-                {unreadCount > 0 && (
-                  <span className="absolute top-0.5 right-0.5 bg-red-600 text-white font-mono text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center animate-pulse">
-                    {unreadCount}
-                  </span>
-                )}
-              </button>
-            )}
-
+          <div className="flex md:hidden items-center">
             {/* Mobile Hamburger Toggle */}
             <button
               type="button"
-              onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+              onClick={() => {
+                setIsMobileMenuOpen(!isMobileMenuOpen);
+                setIsNotifOpen(false);
+              }}
               className="p-1.5 text-[#FAF4E8] hover:bg-white/10 rounded-md transition-colors cursor-pointer focus:outline-none"
               aria-label="Toggle Navigation Menu"
               aria-expanded={isMobileMenuOpen}
@@ -423,146 +340,73 @@ export default function Navbar({
         </div>
       </div>
 
-      {/* MOBILE DROPDOWN DRAWER */}
       {isMobileMenuOpen && (
-        <div className="md:hidden max-w-7xl mx-auto mt-2 bg-[#5C130F] border border-[#BA8332]/30 rounded-[16px] shadow-lg p-4 space-y-3 font-sans text-[#FAF4E8] pointer-events-auto animate-fadeIn">
-          {!currentUser ? (
-            /* Guest Mobile Menu */
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => handleNavigate('public')}
-                className={`w-full py-2.5 px-3 text-left font-sans text-sm font-semibold rounded-md transition-colors ${
-                  activeView === 'public' ? 'bg-white/15 text-[#BA8332]' : 'text-[#FAF4E8]/85 hover:bg-white/10'
-                }`}
-              >
-                {t.home || 'Home'}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleAboutClick}
-                className="w-full py-2.5 px-3 text-left font-sans text-sm font-semibold text-[#FAF4E8]/85 hover:bg-white/10 rounded-md transition-colors"
-              >
-                {t.aboutNav || 'About'}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOurWorkClick}
-                className="w-full py-2.5 px-3 text-left font-sans text-sm font-semibold text-[#FAF4E8]/85 hover:bg-white/10 rounded-md transition-colors"
-              >
-                {t.galleryTitle || 'Our Work'}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleContactClick}
-                className="w-full py-2.5 px-3 text-left font-sans text-sm font-semibold text-[#FAF4E8]/85 hover:bg-white/10 rounded-md transition-colors"
-              >
-                Contact
-              </button>
-
-              <div className="border-t border-white/15 pt-2 flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleNavigate('login')}
-                  className="w-full py-2.5 px-3 text-left font-sans text-sm font-semibold text-[#FAF4E8] hover:bg-white/10 rounded-md transition-colors"
-                >
-                  {t.login || 'Sign In'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleNavigate('register')}
-                  className="w-full py-2.5 px-3 text-center bg-[#BA8332] hover:bg-[#a06e28] text-white font-sans text-sm font-semibold rounded-[10px] shadow-xs transition-colors"
-                >
-                  {t.register || 'Register'}
-                </button>
-              </div>
-            </div>
-          ) : (
-            /* Authenticated Member Mobile Menu */
-            <div className="flex flex-col gap-3">
-              <div className="p-3 bg-white/10 border border-white/15 rounded-md flex items-center gap-3">
-                <AvatarPlaceholder 
-                  src={currentUser.avatarUrl} 
-                  alt={currentUser.fullName} 
-                  sizeClassName="w-9 h-9" 
-                  iconSizeClassName="w-4 h-4" 
-                />
-                <div>
-                  <p className="text-xs font-semibold text-white">
-                    {currentUser.fullName}
-                  </p>
-                  <div className="flex items-center gap-2 mt-0.5">
-                    <span className="text-[9px] font-sans font-semibold bg-white/20 text-white px-1.5 py-0.5 rounded-xs">
-                      {formatRoleBadgeLabel(currentUser)}
-                    </span>
-                    <span className="text-[10px] font-mono font-bold text-[#CE933E]">
-                      ITS: {currentUser.itsNumber}
-                    </span>
-                  </div>
+        <div className="md:hidden max-w-7xl mx-auto mt-2 max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain bg-[#5C130F] border border-[#BA8332]/30 rounded-[16px] shadow-lg p-4 space-y-3 font-sans text-[#FAF4E8] pointer-events-auto animate-fadeIn">
+          {currentUser && (
+            <div className="p-3 bg-white/10 border border-white/15 rounded-md flex items-center gap-3">
+              <AvatarPlaceholder
+                src={currentUser.avatarUrl}
+                alt={currentUser.fullName}
+                sizeClassName="w-9 h-9"
+                iconSizeClassName="w-4 h-4"
+              />
+              <div>
+                <p className="text-xs font-semibold text-white">{currentUser.fullName}</p>
+                <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                  <span className="text-[9px] font-semibold bg-white/20 text-white px-1.5 py-0.5 rounded-xs">
+                    {formatRoleBadgeLabel(currentUser)}
+                  </span>
+                  <span className="text-[10px] font-mono font-bold text-[#CE933E]">ITS: {currentUser.itsNumber}</span>
                 </div>
-              </div>
-
-              <div className="flex flex-col gap-1">
-                <button
-                  type="button"
-                  onClick={() => handleNavigate('public')}
-                  className={`w-full py-2.5 px-3 text-left font-sans text-sm font-semibold rounded-md transition-colors ${
-                    activeView === 'public' ? 'bg-white/15 text-[#BA8332]' : 'text-[#FAF4E8]/85 hover:bg-white/10'
-                  }`}
-                >
-                  {t.home || 'Home'}
-                </button>
-
-                {currentUser.role === 'admin' ? (
-                  <button
-                    type="button"
-                    onClick={() => handleNavigate('admin')}
-                    className={`w-full py-2.5 px-3 text-left font-sans text-sm font-semibold rounded-md transition-colors ${
-                      activeView === 'admin' ? 'bg-white/15 text-[#BA8332]' : 'text-[#FAF4E8]/85 hover:bg-white/10'
-                    }`}
-                  >
-                    {t.admin || 'Admin'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => handleNavigate('submit')}
-                    className={`w-full py-2.5 px-3 text-left font-sans text-sm font-semibold rounded-md transition-colors ${
-                      activeView === 'submit' || activeView === 'sharaf' ? 'bg-white/15 text-[#BA8332]' : 'text-[#FAF4E8]/85 hover:bg-white/10'
-                    }`}
-                  >
-                    My Portal
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleContactClick}
-                  className="w-full py-2.5 px-3 text-left font-sans text-sm font-semibold text-[#FAF4E8]/85 hover:bg-white/10 rounded-md transition-colors"
-                >
-                  Contact
-                </button>
-              </div>
-
-              <div className="border-t border-white/15 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsMobileMenuOpen(false);
-                    onLogout();
-                  }}
-                  className="flex items-center gap-2 w-full py-2.5 px-3 text-left font-sans text-sm font-semibold text-red-200 hover:bg-white/10 rounded-md transition-colors"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>Sign Out</span>
-                </button>
               </div>
             </div>
           )}
+
+          <nav aria-label={t.siteNavigation} className="flex flex-col gap-1">
+            {navigation.map(item => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.onClick}
+                aria-current={item.current ? 'page' : undefined}
+                className={`w-full py-2.5 px-3 text-left text-sm font-semibold rounded-md transition-colors ${item.current
+                  ? 'bg-white/15 text-[#BA8332]'
+                  : 'text-[#FAF4E8]/85 hover:bg-white/10'}`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="border-t border-white/15 pt-2">
+            {currentUser ? (
+              <button
+                type="button"
+                onClick={signOut}
+                className="flex items-center gap-2 w-full py-2.5 px-3 text-left text-sm font-semibold text-red-200 hover:bg-white/10 rounded-md transition-colors"
+              >
+                <LogOut aria-hidden="true" className="w-4 h-4" />
+                <span>Sign Out</span>
+              </button>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('login')}
+                  className="w-full py-2.5 px-3 text-left text-sm font-semibold text-[#FAF4E8]/85 hover:bg-white/10 rounded-md transition-colors"
+                >
+                  {t.login}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('register')}
+                  className="w-full py-2.5 px-3 text-center bg-[#BA8332] hover:bg-[#a06e28] text-white text-sm font-semibold rounded-[10px] shadow-xs transition-colors"
+                >
+                  {t.register}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </header>

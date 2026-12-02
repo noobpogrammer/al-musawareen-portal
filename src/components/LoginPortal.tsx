@@ -4,6 +4,9 @@ import { translations, LanguageType } from '../utils/translations';
 import { UserProfile } from '../types';
 import { Key, Mail, AlertCircle } from 'lucide-react';
 import { supabase } from '../utils/supabaseClient';
+import { uploadRegistrationPhoto } from '../utils/profilePhotos';
+import { mapMemberDetails } from '../utils/memberProfile';
+import { emailRecoverySupportLink } from '../utils/authHelpers';
 
 interface LoginPortalProps {
   lang: LanguageType;
@@ -80,6 +83,10 @@ export default function LoginPortal({
         throw new Error("We couldn't find your member profile. Please contact Al Musawareen.");
       }
 
+      const avatarUrl = memberProfile.status === 'rejected'
+        ? memberProfile.dp_url
+        : await uploadRegistrationPhoto(userId, memberProfile.dp_url);
+
       // Enforce strict Admin Approval check: non-admin users must have status 'approved'
       if (memberProfile.role !== 'admin') {
         if (memberProfile.status === 'pending') {
@@ -93,25 +100,19 @@ export default function LoginPortal({
       }
 
       const loggedUser: UserProfile = {
+        ...mapMemberDetails(memberProfile),
         itsNumber: memberProfile.its_id,
-        fullName: memberProfile.full_name,
-        fullNameAr: memberProfile.full_name_ar,
         role: memberProfile.role,
         roles: memberProfile.roles || (memberProfile.role ? [memberProfile.role] : undefined),
         hrPermissions: memberProfile.hr_permissions,
         mobile: memberProfile.mobile,
         email: memberProfile.email,
-        avatarUrl: memberProfile.dp_url,
-        cityRaza: memberProfile.city_raza,
-        mohalla: memberProfile.mohalla,
+        avatarUrl: avatarUrl ?? undefined,
         status: memberProfile.status,
         sharafStatus: memberProfile.sharaf_status,
         sharafZone: memberProfile.sharaf_zone,
         sharafSeat: memberProfile.sharaf_seat,
-        createdAt: memberProfile.created_at,
-        cameras: memberProfile.cameras,
-        lenses: memberProfile.lenses,
-        otherEquipment: memberProfile.other_equipment
+        createdAt: memberProfile.created_at
       };
 
       onLoginSuccess(loggedUser);
@@ -226,6 +227,13 @@ export default function LoginPortal({
               <span>{loading ? 'Signing in...' : t.loginBtn}</span>
             </button>
           </form>
+
+          <p className="mt-4 text-center text-xs text-[#3A1A14]/80">
+            {isRtl ? 'لا يمكنك الوصول إلى بريدك الإلكتروني؟' : 'Lost access to your sign-in email?'}{' '}
+            <a href={emailRecoverySupportLink} className="font-semibold text-[#5C130F] underline underline-offset-4">
+              {isRtl ? 'تواصل مع الدعم التقني' : 'Contact IT'}
+            </a>
+          </p>
 
           {/* Register Redirect Link */}
           <div className="mt-6 text-center text-xs">

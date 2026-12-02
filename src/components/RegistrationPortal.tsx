@@ -1,14 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Logo from './Logo';
 import { translations, LanguageType } from '../utils/translations';
 import { UserProfile, UserRole } from '../types';
 import { Camera, Video, Shield, User, Info, CheckCircle2, Lock, Eye, EyeOff, MapPin, Phone, Mail, HelpCircle, MailCheck } from 'lucide-react';
 import { supabase } from '../utils/supabaseClient';
 import { getAppBaseUrl } from '../utils/authHelpers';
+import { compressProfilePhoto } from '../utils/compressProfilePhoto';
+import { keepRegistrationPhoto, uploadRegistrationPhoto } from '../utils/profilePhotos';
 
 interface RegistrationPortalProps {
   lang: LanguageType;
-  onRegisterSuccess: (newUser: UserProfile) => void;
+  onRegisterSuccess: (newUser: UserProfile, photoNotice: string) => void;
   onNavigateLogin: () => void;
 }
 
@@ -49,6 +51,12 @@ export default function RegistrationPortal({ lang, onRegisterSuccess, onNavigate
   const [dpFile, setDpFile] = useState<File | null>(null);
   const [dpPreview, setDpPreview] = useState<string>('');
   const [loading, setLoading] = useState(false);
+  const [photoNotice, setPhotoNotice] = useState('');
+
+  useEffect(() => {
+    if (!dpPreview) return;
+    return () => URL.revokeObjectURL(dpPreview);
+  }, [dpPreview]);
 
   // Equipment Specific State
   const [selectedCameras, setSelectedCameras] = useState<string[]>([]);
@@ -63,44 +71,6 @@ export default function RegistrationPortal({ lang, onRegisterSuccess, onNavigate
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [shakingField, setShakingField] = useState<string | null>(null);
   const [registeredSuccess, setRegisteredSuccess] = useState(false);
-
-  // Compress image client-side before upload
-  const compressImage = (file: File): Promise<Blob> => {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const MAX_WIDTH = 400;
-          const MAX_HEIGHT = 400;
-          let width = img.width;
-          let height = img.height;
-
-          if (width > height) {
-            if (width > MAX_WIDTH) {
-              height *= MAX_WIDTH / width;
-              width = MAX_WIDTH;
-            }
-          } else {
-            if (height > MAX_HEIGHT) {
-              width *= MAX_HEIGHT / height;
-              height = MAX_HEIGHT;
-            }
-          }
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx?.drawImage(img, 0, 0, width, height);
-          canvas.toBlob((blob) => {
-            resolve(blob || file);
-          }, 'image/jpeg', 0.85);
-        };
-        img.src = e.target?.result as string;
-      };
-      reader.readAsDataURL(file);
-    });
-  };
 
   // Password strength calculation
   const getPasswordStrength = (pwd: string) => {
@@ -164,6 +134,17 @@ export default function RegistrationPortal({ lang, onRegisterSuccess, onNavigate
     setLoading(true);
 
     try {
+      let photo: Blob | null = null;
+      if (dpFile) {
+        try {
+          photo = await compressProfilePhoto(dpFile);
+        } catch (error) {
+          triggerShake('dp', error instanceof Error ? error.message : 'Could not prepare this photo.');
+          document.getElementById('registration-dp')?.focus();
+          return;
+        }
+      }
+
       const formattedCameras = selectedCameras.map(cam => {
         const specific = cameraDetails[cam]?.trim();
         return specific ? `${cam} (${specific})` : cam;
@@ -204,56 +185,21 @@ export default function RegistrationPortal({ lang, onRegisterSuccess, onNavigate
         throw new Error('Failed to retrieve user ID.');
       }
 
-      // 2. Compress and upload DP to Supabase Storage if provided
       let dpUrl = '';
-      if (dpFile) {
+      let registrationPhotoNotice = '';
+      if (photo) {
         try {
-          const compressedBlob = await compressImage(dpFile);
-          const fileExt = dpFile.name.split('.').pop() || 'jpg';
-          const fileName = `${userId}-${Date.now()}.${fileExt}`;
-          
-          const { error: uploadError } = await supabase.storage
-            .from('dp-uploads')
-            .upload(fileName, compressedBlob, {
-              contentType: 'image/jpeg',
-              upsert: true
-            });
-
-          if (uploadError) {
-            console.warn('Profile picture upload warning:', uploadError.message);
-          } else {
-            const { data: publicUrlData } = supabase.storage
-              .from('dp-uploads')
-              .getPublicUrl(fileName);
-            dpUrl = publicUrlData.publicUrl;
+          await keepRegistrationPhoto(userId, photo);
+          if (signUpData.session) {
+            dpUrl = (await uploadRegistrationPhoto(userId, null)) ?? '';
           }
-        } catch (uploadErr: any) {
-          console.warn('Profile picture upload error:', uploadErr.message);
+          if (!dpUrl) {
+            registrationPhotoNotice = 'Open the verification link in this browser to finish uploading your profile photo.';
+          }
+        } catch (error) {
+          console.warn('Could not keep the registration photo:', error);
+          registrationPhotoNotice = 'Your profile photo could not be saved. You can upload it after you sign in.';
         }
-      }
-
-      // 3. Fallback client-side member record insert / update (status explicitly set to 'pending')
-      const { error: dbError } = await supabase.from('members').upsert({
-        id: userId,
-        its_id: cleanIts,
-        full_name: fullName.trim(),
-        dp_url: dpUrl || null,
-        role: role,
-        roles: [role],
-        mobile: mobile.trim(),
-        email: cleanEmail,
-        city_raza: cityRaza,
-        mohalla: mohalla,
-        status: 'pending',
-        sharaf_status: 'none',
-        cameras: (role === 'photographer' || role === 'videographer') ? formattedCameras : [],
-        lenses: (role === 'photographer' || role === 'videographer') ? formattedLenses : [],
-        other_equipment: (role === 'photographer' || role === 'videographer') ? otherEquipment.trim() : '',
-        created_at: new Date().toISOString()
-      }, { onConflict: 'id' });
-
-      if (dbError && dbError.code === '23505') {
-        throw new Error('This ITS ID is already registered.');
       }
 
       const newUser: UserProfile = {
@@ -276,8 +222,9 @@ export default function RegistrationPortal({ lang, onRegisterSuccess, onNavigate
       // Sign out immediately so new applicant session is not held live before admin approval
       await supabase.auth.signOut();
 
+      setPhotoNotice(registrationPhotoNotice);
       setRegisteredSuccess(true);
-      onRegisterSuccess(newUser);
+      onRegisterSuccess(newUser, registrationPhotoNotice);
     } catch (err: any) {
       setErrors({ submit: err.message || 'Registration failed. Please check your credentials.' });
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -303,6 +250,7 @@ export default function RegistrationPortal({ lang, onRegisterSuccess, onNavigate
             <p className="text-center text-xs">
               A verification link was sent to <strong className="font-mono text-[#5C130F]">{email}</strong>. Please click the link to confirm your email.
             </p>
+            {photoNotice ? <p className="text-center text-xs">{photoNotice}</p> : null}
             <div className="border-t border-[#5C130F]/15 pt-2 text-[11px] text-[#3A1A14]/75 text-center italic">
               After verification, your registration will be reviewed for approval. You'll be able to sign in once your registration has been approved.
             </div>
@@ -395,19 +343,22 @@ export default function RegistrationPortal({ lang, onRegisterSuccess, onNavigate
 
             {/* DP Upload */}
             <div className={`flex flex-col gap-1.5 ${shakingField === 'dp' ? 'animate-shake' : ''}`}>
-              <label className="text-xs font-sans font-semibold text-editorial-ink/80">
+              <label htmlFor="registration-dp" className="text-xs font-sans font-semibold text-editorial-ink/80">
                 Profile Picture Upload
               </label>
               <div className="flex items-center gap-4">
                 <input
+                  id="registration-dp"
                   type="file"
                   accept="image/*"
+                  disabled={loading}
+                  aria-describedby={errors.dp ? 'registration-dp-error' : undefined}
+                  aria-invalid={Boolean(errors.dp)}
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      setDpFile(file);
-                      setDpPreview(URL.createObjectURL(file));
-                    }
+                    const file = e.currentTarget.files?.[0];
+                    setDpFile(file ?? null);
+                    setDpPreview(file ? URL.createObjectURL(file) : '');
+                    setErrors(prev => ({ ...prev, dp: '' }));
                   }}
                   className="w-full px-4 py-2 bg-editorial-bg border border-editorial-border rounded-none text-sm focus:outline-none text-editorial-ink file:mr-4 file:py-1.5 file:px-3 file:border-0 file:text-xs file:font-sans file:font-semibold file:bg-[#BA8332] file:text-white hover:file:bg-[#a06e28] file:cursor-pointer"
                 />
@@ -420,7 +371,7 @@ export default function RegistrationPortal({ lang, onRegisterSuccess, onNavigate
                 )}
               </div>
               {errors.dp && (
-                <p className="text-[10px] text-editorial-accent flex items-center gap-1 font-sans">
+                <p id="registration-dp-error" role="alert" className="text-[10px] text-editorial-accent flex items-center gap-1 font-sans">
                   <Info className="w-3 h-3" /> {errors.dp}
                 </p>
               )}

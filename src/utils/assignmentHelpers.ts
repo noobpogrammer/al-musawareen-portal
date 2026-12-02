@@ -11,6 +11,8 @@ export function mapAssignmentFromDb(raw: any): Assignment {
 
   return {
     id: raw.id,
+    deletedAt: raw.deleted_at || undefined,
+    deletedBy: raw.deleted_by || undefined,
     date: raw.date,
     fromTime: raw.from_time || undefined,
     toTime: raw.to_time || undefined,

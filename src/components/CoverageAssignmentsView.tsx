@@ -18,8 +18,9 @@ interface CoverageAssignmentsViewProps {
   miqaatRequests?: MiqaatRequest[];
   lang: LanguageType;
   canAssignCoverage?: boolean;
-  onAddAssignment?: (assignment: Omit<Assignment, 'id'>) => void;
+  onAddAssignment?: (assignment: Omit<Assignment, 'id'>) => void | Promise<boolean>;
   onUpdateAssignment?: (assignment: Assignment) => void;
+  onDeleteAssignment?: (assignmentId: string) => Promise<void>;
   onReassignSlot?: (assignmentId: string, oldIts: string, newIts: string) => void;
   onAddMiqaat?: (name: string) => void;
   onAddZone?: (name: string) => void;
@@ -31,7 +32,7 @@ interface CoverageAssignmentsViewProps {
 }
 
 export default function CoverageAssignmentsView({
-  assignments,
+  assignments: allAssignments,
   users,
   zones,
   topics,
@@ -41,6 +42,7 @@ export default function CoverageAssignmentsView({
   canAssignCoverage = true,
   onAddAssignment,
   onUpdateAssignment,
+  onDeleteAssignment,
   onReassignSlot,
   onAddMiqaat,
   onAddZone,
@@ -50,6 +52,9 @@ export default function CoverageAssignmentsView({
   onAddMiqaatRequest,
   onRespondMiqaatRequest
 }: CoverageAssignmentsViewProps) {
+  const assignments = allAssignments.filter(a => !a.deletedAt);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const t = translations[lang];
   const approvedPVs = users.filter(u => u.status === 'approved' && !hasRole(u, 'admin'));
 
@@ -129,6 +134,7 @@ export default function CoverageAssignmentsView({
   };
 
   const handleOpenCreateModal = () => {
+    setDeleteError('');
     setEditingAssignmentId(null);
     setMiqaatRequestContext(null);
     setAssignDate('2026-07-21');
@@ -152,6 +158,7 @@ export default function CoverageAssignmentsView({
   };
 
   const handleOpenEditModal = (as: Assignment) => {
+    setDeleteError('');
     setEditingAssignmentId(as.id);
     setMiqaatRequestContext(null);
     setAssignDate(as.date || '2026-07-21');
@@ -304,7 +311,7 @@ export default function CoverageAssignmentsView({
     }
   };
 
-  const handleSaveAssignment = () => {
+  const handleSaveAssignment = async () => {
     if (!assignZone) {
       alert(lang === 'en' ? 'Please select a coverage zone.' : 'يرجى اختيار منطقة التغطية.');
       return;
@@ -341,8 +348,13 @@ export default function CoverageAssignmentsView({
       }
     } else {
       // Create new assignment
-      if (onAddAssignment) {
-        onAddAssignment({
+      if (!onAddAssignment) {
+        alert(lang === 'en' ? 'Assignment creation is unavailable.' : 'إنشاء التكليف غير متاح.');
+        return;
+      }
+
+      try {
+        const notificationSent = await onAddAssignment({
           date: assignDate,
           fromTime: assignFromTime.trim() || undefined,
           toTime: assignToTime.trim() || undefined,
@@ -356,6 +368,17 @@ export default function CoverageAssignmentsView({
           notes: assignNotes,
           status: 'active'
         });
+        alert(notificationSent !== true
+          ? (lang === 'en'
+              ? 'Assignment saved successfully, but email notification delivery could not be confirmed.'
+              : 'تم حفظ التكليف بنجاح، ولكن تعذر تأكيد تسليم إشعار البريد الإلكتروني.')
+          : (lang === 'en'
+              ? 'Assignment saved successfully and notification sent.'
+              : 'تم حفظ التكليف وإرسال الإشعار بنجاح.'));
+      } catch (error) {
+        console.error('Failed to create coverage assignment:', error);
+        alert(lang === 'en' ? 'Assignment creation failed.' : 'فشل إنشاء التكليف.');
+        return;
       }
     }
 
@@ -505,7 +528,7 @@ export default function CoverageAssignmentsView({
               </div>
             ) : (
               assignments.map((as) => (
-                <div key={as.id} className="p-5 border border-[#5C130F]/20 rounded-xl flex flex-col gap-3.5 hover:bg-[#BA8332]/10 transition-colors bg-white/40 shadow-xs">
+                <div key={as.id} data-assignment-id={as.id} className="p-5 border border-[#5C130F]/20 rounded-xl flex flex-col gap-3.5 hover:bg-[#BA8332]/10 transition-colors bg-white/40 shadow-xs">
                   <div className="flex justify-between items-start gap-4">
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
@@ -890,6 +913,8 @@ export default function CoverageAssignmentsView({
               </div>
               <button
                 type="button"
+                disabled={isDeleting}
+                aria-label={lang === 'en' ? 'Close assignment editor' : 'إغلاق محرر التكليف'}
                 onClick={() => {
                   setIsAssignmentModalOpen(false);
                   setEditingAssignmentId(null);
@@ -1349,10 +1374,42 @@ export default function CoverageAssignmentsView({
             </div>
 
             {/* Modal Actions */}
+            {deleteError && <p role="alert" className="text-red-700 text-sm">{deleteError}</p>}
             <div className="flex items-center justify-end gap-3 border-t border-[#5C130F]/20 pt-4">
+              {editingAssignmentId && onDeleteAssignment && (
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  className="mr-auto px-4 py-2 border border-red-700 text-red-700 rounded-md text-xs font-bold disabled:opacity-50"
+                  onClick={async () => {
+                    const target = assignments.find(a => a.id === editingAssignmentId);
+                    if (!target) {
+                      setDeleteError(lang === 'en' ? 'This assignment is no longer available.' : 'هذا التكليف لم يعد متاحاً.');
+                      return;
+                    }
+                    const title = `${target.miqaatName || target.zone} (${target.date})`;
+                    if (!window.confirm(lang === 'en'
+                      ? `Delete assignment "${title}" from all active dashboards? Submitted reports, grades, stars and historical performance will be preserved.`
+                      : `حذف التكليف "${title}" من لوحات العمل؟ سيتم الاحتفاظ بالتقارير والدرجات والنجوم والسجل السابق.`)) return;
+                    setIsDeleting(true);
+                    setDeleteError('');
+                    try {
+                      await onDeleteAssignment(editingAssignmentId);
+                      setIsAssignmentModalOpen(false);
+                      setEditingAssignmentId(null);
+                    } catch (error) {
+                      setDeleteError(error instanceof Error ? error.message : 'Unable to delete assignment.');
+                    } finally {
+                      setIsDeleting(false);
+                    }
+                  }}
+                >{isDeleting ? (lang === 'en' ? 'Deleting…' : 'جارٍ الحذف…') : (lang === 'en' ? 'Delete Assignment' : 'حذف التكليف')}</button>
+              )}
               <button
                 type="button"
+                disabled={isDeleting}
                 onClick={() => {
+                  setDeleteError('');
                   setIsAssignmentModalOpen(false);
                   setEditingAssignmentId(null);
                 }}
@@ -1363,6 +1420,7 @@ export default function CoverageAssignmentsView({
               <button
                 type="button"
                 onClick={handleSaveAssignment}
+                disabled={isDeleting}
                 className="px-5 py-2 bg-[#BA8332] hover:bg-[#a06e28] text-white font-mono text-xs font-bold rounded-md flex items-center gap-1.5 shadow-md cursor-pointer"
               >
                 {editingAssignmentId ? <Edit3 className="w-4 h-4" /> : <Plus className="w-4 h-4" />}

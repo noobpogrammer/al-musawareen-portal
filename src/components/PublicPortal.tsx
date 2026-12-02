@@ -1,20 +1,22 @@
 import React, { useState } from 'react';
 import { MOCK_GALLERY_IMAGES } from '../utils/mockData';
 import { translations, LanguageType } from '../utils/translations';
-import { Camera, Calendar, Compass, ArrowRight, Mail, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { Camera, Calendar, Compass, Mail, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import { supabase } from '../utils/supabaseClient';
 import { CoverageType } from '../types';
 import Logo from './Logo';
 import GalleryCard from './GalleryCard';
 import FeatureCard from './FeatureCard';
+import LandingHero from './LandingHero';
 
 interface PublicPortalProps {
   lang: LanguageType;
+  isSignedIn?: boolean;
   onJoinClick: () => void;
   onLoginClick: () => void;
 }
 
-export default function PublicPortal({ lang, onJoinClick, onLoginClick }: PublicPortalProps) {
+export default function PublicPortal({ lang, isSignedIn = false, onJoinClick, onLoginClick }: PublicPortalProps) {
   const t = translations[lang];
   const isRtl = lang === 'ar';
 
@@ -137,45 +139,9 @@ export default function PublicPortal({ lang, onJoinClick, onLoginClick }: Public
   };
 
   return (
-    <div className={`flex flex-col min-h-screen bg-editorial-bg text-editorial-ink font-sans ${isRtl ? 'rtl' : 'ltr'}`}>
+    <div className={`public-portal flex flex-col min-h-screen bg-editorial-bg text-editorial-ink font-sans ${isRtl ? 'rtl' : 'ltr'}`}>
       
-      {/* 1. HERO SECTION */}
-      <section className="relative bg-editorial-bg pt-12 pb-18 px-4 sm:px-6 lg:px-8 overflow-hidden text-center">
-        {/* Subtle grid pattern background for editorial texture */}
-        <div 
-          className="absolute inset-0 opacity-5 pointer-events-none"
-          style={{
-            backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60' viewBox='0 0 60 60'%3E%3Cpath d='M60 0H0v60h60V0z' fill='none' stroke='%23121212' stroke-width='1'/%3E%3C/svg%3E")`,
-            backgroundSize: '30px 30px'
-          }}
-        />
-
-        <div className="relative max-w-4xl mx-auto flex flex-col items-center gap-6">
-          <h1 className="font-serif text-4xl sm:text-5xl lg:text-6xl font-semibold tracking-normal sm:tracking-tight leading-tight text-[#5C130F] max-w-3xl">
-            {t.welcomeTitle}
-          </h1>
-
-          <p className="font-serif italic text-base sm:text-lg text-editorial-ink/80 max-w-2xl leading-relaxed">
-            {t.welcomeDesc}
-          </p>
-
-          <div className="flex flex-wrap items-center justify-center gap-4 mt-2">
-            <button
-              onClick={onJoinClick}
-              className="px-7 py-3 bg-[#BA8332] hover:bg-[#a06e28] text-white font-sans text-xs sm:text-sm font-semibold rounded-lg shadow-sm transition-all flex items-center gap-2 cursor-pointer hover:shadow-md hover:-translate-y-0.5"
-            >
-              <span>{t.register}</span>
-              <ArrowRight className={`w-4 h-4 text-white ${isRtl ? 'rotate-180' : ''}`} />
-            </button>
-            <button
-              onClick={onLoginClick}
-              className="px-7 py-3 bg-white/70 hover:bg-[#5C130F] hover:text-[#FAF4E8] text-[#5C130F] font-sans text-xs sm:text-sm font-semibold border border-[#5C130F]/30 rounded-lg shadow-xs transition-all cursor-pointer hover:border-[#5C130F]"
-            >
-              {t.login}
-            </button>
-          </div>
-        </div>
-      </section>
+      <LandingHero lang={lang} isSignedIn={isSignedIn} onJoinClick={onJoinClick} onLoginClick={onLoginClick} />
 
       {/* 2. ABOUT AL MUSAWAREEN SECTION */}
       <section id="about" className="py-14 sm:py-16 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full scroll-mt-24">
@@ -256,7 +222,6 @@ export default function PublicPortal({ lang, onJoinClick, onLoginClick }: Public
             </p>
           </div>
 
-          {/* Grid of photos using GalleryCard */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8">
             {MOCK_GALLERY_IMAGES.map((img, index) => (
               <GalleryCard
@@ -265,6 +230,7 @@ export default function PublicPortal({ lang, onJoinClick, onLoginClick }: Public
                 title={lang === 'en' ? img.titleEn : img.titleAr}
                 location={img.location}
                 credit={img.credit}
+                placeholderLabel={t.galleryPlaceholder}
                 capturedByLabel={t.capturedBy}
               />
             ))}
@@ -541,6 +507,8 @@ export default function PublicPortal({ lang, onJoinClick, onLoginClick }: Public
           >
             {t.directEmail}
           </a>
+
+          <p>Powered by Mukadam.AI</p>
 
           <p className="tracking-wide text-editorial-bg/60">
             {t.allRightsReserved}

@@ -9,18 +9,22 @@ import {
 import { calculateStarRating, calculateUserAverageRating } from '../utils/starRating';
 import StarRatingDisplay from './StarRatingDisplay';
 import StarOverrideModal from './StarOverrideModal';
-import AvatarPlaceholder from './AvatarPlaceholder';
 import DispatchedLensesRosterTable from './DispatchedLensesRosterTable';
 import ShotReportSubmissionsView from './ShotReportSubmissionsView';
 import CoverageAssignmentsView from './CoverageAssignmentsView';
 import OnboardingApprovalsView from './OnboardingApprovalsView';
 import DataDumpView from './DataDumpView';
-import { supabase } from '../utils/supabaseClient';
+import ProfilePhotoUpload from './ProfilePhotoUpload';
+import SafarModeBadge from './SafarModeBadge';
+import type { SafarModeStatus } from '../utils/safarMode';
 
 interface SubmissionPortalProps {
   lang: LanguageType;
   currentUser: UserProfile;
   users?: UserProfile[];
+  membersLoadState?: 'idle' | 'loading' | 'loaded' | 'error';
+  membersLoadError?: string;
+  onRetryMembers?: () => void;
   assignments: Assignment[];
   submissions: ShotReport[];
   zones?: Zone[];
@@ -31,9 +35,10 @@ interface SubmissionPortalProps {
   onUpdateDataDump?: (record: DataDumpRecord) => void;
   onSubmitReport: (report: Omit<ShotReport, 'id' | 'timestamp' | 'userName'>) => void;
   onRespondAssignment?: (assignmentId: string, itsNumber: string, action: 'accepted' | 'declined', reason?: string) => void;
-  onAddAssignment?: (assignment: Omit<Assignment, 'id'>) => void;
+  onAddAssignment?: (assignment: Omit<Assignment, 'id'>) => void | Promise<boolean>;
   onUpdateAssignment?: (assignment: Assignment) => void;
   onUpdateAvatar?: (its: string, avatarUrl: string) => void;
+  onEditProfile?: () => void;
   onAddMiqaat?: (name: string) => void;
   onAddZone?: (name: string) => void;
   onBulkAddZones?: (names: string[]) => void;
@@ -41,7 +46,8 @@ interface SubmissionPortalProps {
   onBulkAddTopics?: (names: string[]) => void;
   onGradeSubmission?: (id: string, grade: ShotReport['grade']) => void;
   onSaveRatingOverride?: (reportId: string, goldStars: number, redStars: number, note: string, isOverride: boolean) => void;
-  isSafarModeEnabled?: boolean;
+  safarModeStatus?: SafarModeStatus;
+  onRetrySafarMode?: () => void;
   sharafAllocations?: SharafAllocation[];
   onAddMiqaatRequest?: (request: Omit<MiqaatRequest, 'id' | 'createdAt'>) => void | Promise<void>;
   onRespondMiqaatRequest?: (requestId: string, itsNumber: string, status: 'accepted' | 'declined', declineReason?: string) => void;
@@ -52,6 +58,9 @@ export default function SubmissionPortal({
   lang,
   currentUser,
   users = [],
+  membersLoadState = 'idle',
+  membersLoadError = '',
+  onRetryMembers,
   assignments,
   submissions,
   zones = [],
@@ -65,6 +74,7 @@ export default function SubmissionPortal({
   onAddAssignment,
   onUpdateAssignment,
   onUpdateAvatar,
+  onEditProfile,
   onAddMiqaat,
   onAddZone,
   onBulkAddZones,
@@ -72,7 +82,8 @@ export default function SubmissionPortal({
   onBulkAddTopics,
   onGradeSubmission,
   onSaveRatingOverride,
-  isSafarModeEnabled = true,
+  safarModeStatus = 'loading',
+  onRetrySafarMode,
   sharafAllocations = [],
   onAddMiqaatRequest,
   onRespondMiqaatRequest,
@@ -80,6 +91,7 @@ export default function SubmissionPortal({
 }: SubmissionPortalProps) {
   const t = translations[lang];
   const isRtl = lang === 'ar';
+  const isSafarModeEnabled = safarModeStatus === 'active';
 
   const isHR = hasRole(currentUser, 'coordinator') || Boolean(currentUser.hrPermissions);
   const isPhotographerOrVideographer = hasRole(currentUser, 'photographer') || hasRole(currentUser, 'videographer');
@@ -91,13 +103,13 @@ export default function SubmissionPortal({
   const canViewRoster = currentUser.hrPermissions?.viewRoster ?? isHR;
   const canManageDataDump = canAccessDataDump(currentUser);
 
-  const defaultTab = initialTab === 'sharaf' && isSafarModeEnabled 
-    ? 'sharaf' 
-    : (isPhotographerOrVideographer 
-        ? (initialTab === 'submissions' ? 'submit_form' : initialTab || 'assigned')
-        : (canAssignCoverage || canViewAssignments ? 'hr_assignments' : 'hr_submissions'));
-
-  const [activeTab, setActiveTab] = useState<string>(defaultTab);
+  const defaultTab = isPhotographerOrVideographer ? 'assigned'
+    : (canAssignCoverage || canViewAssignments ? 'hr_assignments' : 'hr_submissions');
+  const requestedTab = initialTab === 'sharaf' || (initialTab && isPhotographerOrVideographer)
+    ? (initialTab === 'submissions' ? 'submit_form' : initialTab)
+    : defaultTab;
+  const [selectedTab, setActiveTab] = useState<string>(requestedTab);
+  const activeTab = selectedTab === 'sharaf' && !isSafarModeEnabled ? defaultTab : selectedTab;
 
   // HR Assignment Creation local state (for HR tab inside Portal)
   const [hrAssignDate, setHrAssignDate] = useState('2026-07-21');
@@ -110,44 +122,6 @@ export default function SubmissionPortal({
 
   // Star Override Modal State inside Portal
   const [portalOverrideReport, setPortalOverrideReport] = useState<ShotReport | null>(null);
-
-  // DP Upload State inside SubmissionPortal
-  const [isUploadingDp, setIsUploadingDp] = useState(false);
-
-  const handleUploadDpPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !currentUser) return;
-    try {
-      setIsUploadingDp(true);
-      const fileExt = file.name.split('.').pop() || 'jpg';
-      const fileName = `${currentUser.itsNumber}-${Date.now()}.${fileExt}`;
-      
-      const { error: uploadError } = await supabase.storage
-        .from('dp-uploads')
-        .upload(fileName, file, { contentType: file.type || 'image/jpeg', upsert: true });
-      
-      if (uploadError) throw uploadError;
-
-      const { data } = supabase.storage.from('dp-uploads').getPublicUrl(fileName);
-      const publicUrl = data.publicUrl;
-      if (!publicUrl) throw new Error('Unable to resolve uploaded profile picture URL.');
-
-      const { error: profileError } = await supabase
-        .from('members')
-        .update({ dp_url: publicUrl })
-        .eq('its_id', currentUser.itsNumber);
-
-      if (profileError) throw profileError;
-
-      if (onUpdateAvatar) {
-        onUpdateAvatar(currentUser.itsNumber, publicUrl);
-      }
-    } catch (err: any) {
-      console.error('Failed to upload profile picture:', err);
-    } finally {
-      setIsUploadingDp(false);
-    }
-  };
 
   const [selectedAssignmentId, setSelectedAssignmentId] = useState('');
   const [driveLink, setDriveLink] = useState('');
@@ -175,13 +149,14 @@ export default function SubmissionPortal({
 
   // Filter assignments for this specific member
   const confirmedAssignments = assignments.filter(as => {
+    if (as.deletedAt) return false;
     if (!as.assignedUsers.includes(currentUser.itsNumber)) return false;
     const memberStatus = as.memberStatuses?.[currentUser.itsNumber];
     return !memberStatus || memberStatus === 'accepted';
   });
 
   const userAssignments = assignments.filter(as => 
-    as.assignedUsers.includes(currentUser.itsNumber)
+    !as.deletedAt && as.assignedUsers.includes(currentUser.itsNumber)
   );
 
   const mySubmissions = submissions.filter(sub => 
@@ -211,7 +186,7 @@ export default function SubmissionPortal({
   const mySharafAllocations = sharafAllocations.filter(a => a.itsNumber === currentUser.itsNumber);
 
   // Selected assignment & available touch points
-  const selectedAssignment = assignments.find(a => a.id === selectedAssignmentId);
+  const selectedAssignment = assignments.find(a => a.id === selectedAssignmentId && !a.deletedAt);
 
   const availableTouchPoints: string[] = React.useMemo(() => {
     if (!selectedAssignment) return [];
@@ -286,7 +261,11 @@ export default function SubmissionPortal({
     }
 
     // Find the assignment title to embed
-    const matchedAssignment = assignments.find(a => a.id === selectedAssignmentId);
+    const matchedAssignment = assignments.find(a => a.id === selectedAssignmentId && !a.deletedAt);
+    if (!matchedAssignment) {
+      setError(lang === 'en' ? 'This assignment is no longer available.' : 'هذا التكليف لم يعد متاحاً.');
+      return;
+    }
     const topicTitle = matchedAssignment 
       ? (Array.isArray(matchedAssignment.topics) && matchedAssignment.topics.length > 0
           ? matchedAssignment.topics.join(', ')
@@ -321,6 +300,37 @@ export default function SubmissionPortal({
   return (
     <div className={`min-h-screen bg-editorial-bg py-8 px-4 sm:px-6 lg:px-8 font-sans ${isRtl ? 'rtl' : 'ltr'}`}>
       <div className="max-w-7xl mx-auto space-y-8">
+
+        {membersLoadState === 'loading' && (
+          <div className="editorial-card p-4 flex items-center gap-3 text-sm text-[#5C130F]" role="status">
+            <RefreshCw className="w-4 h-4 animate-spin text-[#BA8332]" />
+            {lang === 'en' ? 'Loading member records…' : 'جارٍ تحميل سجلات الأعضاء…'}
+          </div>
+        )}
+
+        {membersLoadState === 'error' && (
+          <div className="editorial-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-red-300 text-sm text-red-900" role="alert">
+            <span>
+              {lang === 'en'
+                ? `Member records could not be loaded: ${membersLoadError}`
+                : `تعذر تحميل سجلات الأعضاء: ${membersLoadError}`}
+            </span>
+            <button
+              type="button"
+              onClick={onRetryMembers}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#5C130F] text-white hover:bg-[#3A1A14] transition-colors"
+            >
+              <RefreshCw className="w-4 h-4" />
+              {lang === 'en' ? 'Retry' : 'إعادة المحاولة'}
+            </button>
+          </div>
+        )}
+
+        {membersLoadState === 'loaded' && users.length === 0 && (
+          <div className="editorial-card p-4 text-sm text-[#5C130F]" role="status">
+            {lang === 'en' ? 'No member records were found.' : 'لم يتم العثور على سجلات أعضاء.'}
+          </div>
+        )}
         
         {/* 1. TOP HEADER BANNER (3-PANEL EDITORIAL TRANSLUCENT CARDS WITH ROUNDED CORNERS) */}
         <div className="flex flex-col lg:flex-row items-stretch justify-between gap-4">
@@ -377,34 +387,19 @@ export default function SubmissionPortal({
               </span>
             </div>
 
-            <div>
-              {isSafarModeEnabled ? (
-                <div className="space-[#5C130F]/5 space-y-1">
-                  <span className="text-[9px] sm:text-[10px] font-sans font-semibold px-2.5 py-1 bg-[#BA8332] text-white rounded-md uppercase tracking-wider inline-flex items-center gap-1.5 shadow-xs">
-                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                    {lang === 'en' ? "Moula's TUS Safar Mode Active" : 'وضع السفر مفعل'}
-                  </span>
-                  <p className="text-[10px] font-sans italic text-[#5C130F]/80">
-                    {lang === 'en' ? 'Sharaf seating tab is unlocked' : 'ميزة مقاعد الشرف متاحة الآن'}
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  <span className="text-[9px] sm:text-[10px] font-sans font-semibold px-2.5 py-1 bg-[rgba(186,131,50,0.15)] text-[#5C130F] rounded-md uppercase tracking-wider inline-flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#5C130F]" />
-                    {lang === 'en' ? 'Safar Mode Inactive' : 'وضع السفر غير مفعل'}
-                  </span>
-                  <p className="text-[10px] font-sans italic text-[#3A1A14]/70">
-                    {lang === 'en' ? 'Normal operations — Sharaf seating off' : 'العمليات العادية — مقاعد الشرف مغلقة'}
-                  </p>
-                </div>
-              )}
-            </div>
+            <SafarModeBadge
+              lang={lang}
+              status={safarModeStatus}
+              onRetry={onRetrySafarMode}
+              description={isSafarModeEnabled
+                ? (lang === 'en' ? 'Sharaf seating tab is unlocked' : 'ميزة مقاعد الشرف متاحة الآن')
+                : (lang === 'en' ? 'Normal operations — Sharaf seating off' : 'العمليات العادية — مقاعد الشرف مغلقة')}
+            />
           </div>
 
           {/* Panel 3 — User Profile Block */}
           <div
-            className="w-full lg:w-[310px] shrink-0 p-4 sm:p-5 flex items-center justify-between gap-3.5 transition-all rounded-[14px] overflow-hidden"
+            className="relative isolate w-full lg:w-[310px] shrink-0 p-4 sm:p-5 flex items-center justify-between gap-3.5 transition-all rounded-[14px] overflow-hidden"
             style={{
               backgroundColor: 'rgba(246, 237, 218, 0.9)',
               border: '1px solid rgba(92, 19, 15, 0.15)',
@@ -423,25 +418,19 @@ export default function SubmissionPortal({
               <span className="text-[10px] bg-[#5C130F]/10 text-[#5C130F] font-sans font-semibold px-2.5 py-0.5 rounded-md uppercase tracking-wider inline-block mt-1 text-center border border-[#5C130F]/20">
                 {formatRoleBadgeLabel(currentUser)}
               </span>
+              {onEditProfile && (
+                <button type="button" onClick={onEditProfile} className="mt-2 block w-fit cursor-pointer text-sm font-semibold text-[#5C130F] underline underline-offset-4 hover:text-[#783729] after:absolute after:inset-0 after:z-[1] after:rounded-[14px] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-editorial-accent">
+                  {t.editProfile}
+                </button>
+              )}
             </div>
 
-            <div className="relative group cursor-pointer shrink-0" title="Click camera button to upload/change profile photo (DP)">
-              <AvatarPlaceholder
-                src={currentUser.avatarUrl}
-                alt={currentUser.fullName}
-                sizeClassName="w-16 h-16"
-                iconSizeClassName="w-7 h-7"
-                className="border-2 border-[#BA8332] shrink-0"
-              />
-              <label className="absolute -bottom-1 -right-1 bg-[#BA8332] hover:bg-[#a06e28] text-white p-1 rounded-full shadow-md cursor-pointer transition-transform hover:scale-110 border border-white flex items-center justify-center">
-                {isUploadingDp ? (
-                  <RefreshCw className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Camera className="w-3 h-3" />
-                )}
-                <input type="file" accept="image/*" className="hidden" onChange={handleUploadDpPhoto} disabled={isUploadingDp} />
-              </label>
-            </div>
+            <ProfilePhotoUpload
+              src={currentUser.avatarUrl}
+              name={currentUser.fullName}
+              itsNumber={currentUser.itsNumber}
+              onUploaded={url => onUpdateAvatar?.(currentUser.itsNumber, url)}
+            />
           </div>
 
         </div>

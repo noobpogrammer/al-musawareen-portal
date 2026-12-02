@@ -12,6 +12,7 @@ interface ShotReportSubmissionsViewProps {
   users: UserProfile[];
   lang: LanguageType;
   canStarOverride?: boolean;
+  onGradeSubmission?: (id: string, grade: ShotReport['grade']) => void | Promise<void>;
   onSaveRatingOverride?: (reportId: string, goldStars: number, redStars: number, note: string, isOverride: boolean) => void;
 }
 
@@ -21,10 +22,14 @@ export default function ShotReportSubmissionsView({
   users,
   lang,
   canStarOverride = true,
+  onGradeSubmission,
   onSaveRatingOverride
 }: ShotReportSubmissionsViewProps) {
   const t = translations[lang];
   const [overrideModalReport, setOverrideModalReport] = useState<ShotReport | null>(null);
+  const [gradeDrafts, setGradeDrafts] = useState<Record<string, ShotReport['grade']>>({});
+  const [savingGradeId, setSavingGradeId] = useState<string | null>(null);
+  const [gradeError, setGradeError] = useState<{ id: string; message: string } | null>(null);
 
   return (
     <div className="editorial-card-dense p-6 sm:p-8 space-y-6">
@@ -52,7 +57,7 @@ export default function ShotReportSubmissionsView({
             const rating = calculateStarRating(sub, assignment, subUser);
 
             return (
-              <div key={sub.id} className="p-5 border border-[#5C130F]/20 rounded-xl flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 hover:bg-[#BA8332]/10 transition-colors bg-white/40">
+              <div key={sub.id} data-report-id={sub.id} className="p-5 border border-[#5C130F]/20 rounded-xl flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 hover:bg-[#BA8332]/10 transition-colors bg-white/40">
                 <div className="space-y-1 flex-1">
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <span className="bg-[#5C130F] !text-white text-[10px] font-mono px-2 py-0.5 rounded-md font-bold">
@@ -105,6 +110,50 @@ export default function ShotReportSubmissionsView({
                 {/* Automated Star Rating & Star Override Control Box (capped width ~300px, vertically stacked) */}
                 <div className="w-full lg:w-[300px] shrink-0 flex flex-col justify-between gap-3 bg-[#FAF4E8]/90 p-4 rounded-xl border border-[#5C130F]/20 shadow-xs">
                   <StarRatingDisplay rating={rating} showSubtext={true} size="md" />
+                  {onGradeSubmission && (
+                    <div className="space-y-2">
+                      <label htmlFor={`grade-${sub.id}`} className="block text-xs font-semibold text-[#5C130F]">
+                        {lang === 'en' ? 'Review grade' : 'درجة المراجعة'}
+                      </label>
+                      <select
+                        id={`grade-${sub.id}`}
+                        value={gradeDrafts[sub.id] ?? sub.grade}
+                        disabled={savingGradeId !== null}
+                        onChange={event => {
+                          setGradeDrafts(prev => ({ ...prev, [sub.id]: event.target.value as ShotReport['grade'] }));
+                          setGradeError(null);
+                        }}
+                        className="w-full rounded-md border border-[#5C130F]/30 p-2 text-xs"
+                      >
+                        <option value="Pending">Pending</option>
+                        <option value="A-Excellent">A — Excellent</option>
+                        <option value="B-Good">B — Good</option>
+                        <option value="C-Late-Incomplete">C — Late / Incomplete</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={savingGradeId !== null || (gradeDrafts[sub.id] ?? sub.grade) === sub.grade}
+                        className="w-full rounded-md bg-[#5C130F] px-3 py-2 text-xs text-white disabled:opacity-50"
+                        onClick={async () => {
+                          setSavingGradeId(sub.id);
+                          setGradeError(null);
+                          try {
+                            await onGradeSubmission(sub.id, gradeDrafts[sub.id] ?? sub.grade);
+                            setGradeDrafts(prev => {
+                              const next = { ...prev };
+                              delete next[sub.id];
+                              return next;
+                            });
+                          } catch (error) {
+                            setGradeError({ id: sub.id, message: error instanceof Error ? error.message : 'Unable to save grade.' });
+                          } finally {
+                            setSavingGradeId(null);
+                          }
+                        }}
+                      >{savingGradeId === sub.id ? (lang === 'en' ? 'Saving…' : 'جارٍ الحفظ…') : (lang === 'en' ? 'Save Grade' : 'حفظ الدرجة')}</button>
+                      {gradeError?.id === sub.id && <p role="alert" className="text-xs text-red-700">{gradeError.message}</p>}
+                    </div>
+                  )}
 
                   {canStarOverride && (
                     <button

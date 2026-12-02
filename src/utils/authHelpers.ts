@@ -2,6 +2,8 @@
  * Authentication Helpers for Al Musawareen Portal (Vite SPA)
  */
 
+export const emailRecoverySupportLink = 'mailto:admin@almusawereen.com?subject=Sign-in%20email%20recovery';
+
 /**
  * Returns the normalized application base URL.
  * Uses VITE_APP_URL if defined; otherwise falls back to window.location.origin.

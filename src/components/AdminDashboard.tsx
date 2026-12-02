@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { UserProfile, Assignment, ShotReport, Zone, Topic, SharafEventDef, SharafAllocation, MiqaatDef, HRPermissions, UserRole, DEFAULT_HR_PERMISSIONS, DataDumpRecord, MiqaatRequest, getUserRoles, hasRole, formatRoleBadgeLabel } from '../types';
 import { translations, LanguageType } from '../utils/translations';
 import Logo from './Logo';
@@ -7,11 +7,13 @@ import {
   Check, X, Plus, Sparkles, MapPin, Link as LinkIcon, 
   Award, RefreshCw, Layers, UserPlus, Search,
   Settings, Upload, Clock, Trash2, AlertTriangle, CheckCircle2, ToggleLeft, ToggleRight,
-  Star, Edit3, Shield, Key, UserCheck, ShieldAlert, Camera, HardDrive, Mail
+  Star, Edit3, Shield, Key, UserCheck, ShieldAlert, HardDrive, Mail
 } from 'lucide-react';
 import AvatarPlaceholder from './AvatarPlaceholder';
 import BulkAddModal from './BulkAddModal';
-import { supabase } from '../utils/supabaseClient';
+import ProfilePhotoUpload from './ProfilePhotoUpload';
+import SafarModeBadge from './SafarModeBadge';
+import type { SafarModeStatus } from '../utils/safarMode';
 import { MOHALLA_OPTIONS } from '../utils/mockData';
 import { calculateStarRating } from '../utils/starRating';
 import StarRatingDisplay from './StarRatingDisplay';
@@ -27,6 +29,9 @@ interface AdminDashboardProps {
   lang: LanguageType;
   currentUser: UserProfile;
   users: UserProfile[];
+  membersLoadState?: 'idle' | 'loading' | 'loaded' | 'error';
+  membersLoadError?: string;
+  onRetryMembers?: () => void;
   assignments: Assignment[];
   submissions: ShotReport[];
   zones: Zone[];
@@ -39,14 +44,16 @@ interface AdminDashboardProps {
   onApproveUser: (its: string, permissions?: HRPermissions) => void;
   onRejectUser: (its: string) => void;
   onUpdateUserPermissions?: (its: string, roles: UserRole[], permissions?: HRPermissions) => void;
-  onAddAssignment?: (assignment: Omit<Assignment, 'id'>) => void;
+  onAddAssignment?: (assignment: Omit<Assignment, 'id'>) => void | Promise<boolean>;
   onUpdateAssignment?: (assignment: Assignment) => void;
+  onDeleteAssignment?: (assignmentId: string) => Promise<void>;
   onReassignSlot?: (assignmentId: string, oldIts: string, newIts: string) => void;
-  onGradeSubmission: (id: string, grade: ShotReport['grade']) => void;
+  onGradeSubmission: (id: string, grade: ShotReport['grade']) => void | Promise<void>;
   onAllocateSharaf: (its: string, zone: string, seat: string) => void;
   // Moula's Tus Safar Mode & Sharaf Props
-  isSafarModeEnabled?: boolean;
-  onToggleSafarMode?: (enabled: boolean) => void;
+  safarModeStatus?: SafarModeStatus;
+  onRetrySafarMode?: () => void;
+  onToggleSafarMode?: (enabled: boolean) => void | Promise<void>;
   sharafEvents?: SharafEventDef[];
   sharafAllocations?: SharafAllocation[];
   onAddSharafAllocation?: (alloc: Omit<SharafAllocation, 'id'>) => void | Promise<void>;
@@ -64,12 +71,16 @@ interface AdminDashboardProps {
   onRespondMiqaatRequest?: (requestId: string, itsNumber: string, status: 'accepted' | 'declined', declineReason?: string) => void;
   onSaveRatingOverride?: (reportId: string, goldStars: number, redStars: number, note: string, isOverride: boolean) => void;
   onUpdateAvatar?: (its: string, avatarUrl: string) => void;
+  onEditProfile?: () => void;
 }
 
 export default function AdminDashboard({
   lang,
   currentUser,
   users,
+  membersLoadState = 'idle',
+  membersLoadError = '',
+  onRetryMembers,
   assignments,
   submissions,
   zones,
@@ -83,12 +94,15 @@ export default function AdminDashboard({
   onRejectUser,
   onUpdateUserPermissions,
   onUpdateAvatar,
+  onEditProfile,
   onAddAssignment,
   onUpdateAssignment,
+  onDeleteAssignment,
   onReassignSlot,
   onGradeSubmission,
   onAllocateSharaf,
-  isSafarModeEnabled = true,
+  safarModeStatus = 'loading',
+  onRetrySafarMode,
   onToggleSafarMode,
   sharafEvents = [],
   sharafAllocations = [],
@@ -108,49 +122,25 @@ export default function AdminDashboard({
 }: AdminDashboardProps) {
   const t = translations[lang];
   const isRtl = lang === 'ar';
+  const isSafarModeEnabled = safarModeStatus === 'active';
+  const isSafarModeConfirmed = isSafarModeEnabled || safarModeStatus === 'inactive';
+  const [isSavingSafarMode, setIsSavingSafarMode] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'approvals' | 'assignments' | 'submissions' | 'coverage_requests' | 'sharaf' | 'data_dump'>('overview');
+  const [selectedTab, setActiveTab] = useState<'overview' | 'approvals' | 'assignments' | 'submissions' | 'coverage_requests' | 'sharaf' | 'data_dump'>('overview');
+  const activeTab = selectedTab === 'sharaf' && !isSafarModeEnabled ? 'overview' : selectedTab;
+
+  const toggleSafarMode = async () => {
+    if (!onToggleSafarMode || !isSafarModeConfirmed || isSavingSafarMode) return;
+    setIsSavingSafarMode(true);
+    try {
+      await onToggleSafarMode(!isSafarModeEnabled);
+    } finally {
+      setIsSavingSafarMode(false);
+    }
+  };
 
   // Star Rating Override Modal State
   const [overrideModalReport, setOverrideModalReport] = useState<ShotReport | null>(null);
-
-  // DP Upload State
-  const [isUploadingDp, setIsUploadingDp] = useState(false);
-
-  const handleUploadDpPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !currentUser) return;
-    try {
-      setIsUploadingDp(true);
-      const fileExt = file.name.split('.').pop() || 'jpg';
-      const fileName = `${currentUser.itsNumber}-${Date.now()}.${fileExt}`;
-      
-      const { error: uploadError } = await supabase.storage
-        .from('dp-uploads')
-        .upload(fileName, file, { contentType: file.type || 'image/jpeg', upsert: true });
-      
-      if (uploadError) throw uploadError;
-
-      const { data } = supabase.storage.from('dp-uploads').getPublicUrl(fileName);
-      const publicUrl = data.publicUrl;
-      if (!publicUrl) throw new Error('Unable to resolve uploaded profile picture URL.');
-
-      const { error: profileError } = await supabase
-        .from('members')
-        .update({ dp_url: publicUrl })
-        .eq('its_id', currentUser.itsNumber);
-
-      if (profileError) throw profileError;
-
-      if (onUpdateAvatar) {
-        onUpdateAvatar(currentUser.itsNumber, publicUrl);
-      }
-    } catch (err: any) {
-      console.error('Failed to upload profile picture:', err);
-    } finally {
-      setIsUploadingDp(false);
-    }
-  };
 
   // Reassignment state
   const [reassignTarget, setReassignTarget] = useState<{ assignmentId: string; oldIts: string } | null>(null);
@@ -178,6 +168,8 @@ export default function AdminDashboard({
   const [assignMode, setAssignMode] = useState<'individual' | 'mohalla'>('individual');
   const [selectedMohalla, setSelectedMohalla] = useState(MOHALLA_OPTIONS[0]);
   const [selectedMohallaPVs, setSelectedMohallaPVs] = useState<string[]>([]);
+  const previousMohalla = useRef(selectedMohalla);
+  const initializedMohallaSelection = useRef(false);
   const [assignPVs, setAssignPVs] = useState<string[]>([]);
   const [assignNotes, setAssignNotes] = useState('');
 
@@ -483,10 +475,18 @@ export default function AdminDashboard({
       (u.mohalla && selectedMohalla && u.mohalla.toLowerCase().includes(selectedMohalla.toLowerCase())) ||
       (u.mohalla && selectedMohalla && selectedMohalla.toLowerCase().includes(u.mohalla.toLowerCase()))
     ).map(u => u.itsNumber);
-    setSelectedMohallaPVs(currentMohallaMembers);
+
+    if (previousMohalla.current !== selectedMohalla || (!initializedMohallaSelection.current && currentMohallaMembers.length > 0)) {
+      previousMohalla.current = selectedMohalla;
+      initializedMohallaSelection.current = true;
+      setSelectedMohallaPVs(currentMohallaMembers);
+      return;
+    }
+
+    setSelectedMohallaPVs(previous => previous.filter(itsNumber => currentMohallaMembers.includes(itsNumber)));
   }, [selectedMohalla, users]);
 
-  const handleCreateAssignment = (e: React.FormEvent) => {
+  const handleCreateAssignment = async (e: React.FormEvent) => {
     e.preventDefault();
     let targetPVs: string[] = [];
 
@@ -514,7 +514,11 @@ export default function AdminDashboard({
     }
 
     try {
-      await onAddAssignment({
+      if (!onAddAssignment) {
+        throw new Error('Assignment creation is unavailable.');
+      }
+
+      const notificationSent = await onAddAssignment({
         date: assignDate,
         miqaatName: assignMiqaatName,
         zone: assignZone,
@@ -532,11 +536,13 @@ export default function AdminDashboard({
         setAssignPVs([]);
       }
       setIsNewAssignmentModalOpen(false);
-      alert(
-        lang === 'en'
-          ? `Assignment created for ${targetPVs.length} team member(s) successfully!`
-          : `تم إرسال التكليف إلى ${targetPVs.length} من الأعضاء بنجاح!`
-      );
+      alert(notificationSent !== true
+        ? (lang === 'en'
+            ? `Assignment saved for ${targetPVs.length} team member(s), but the email notification could not be delivered.`
+            : `تم حفظ التكليف لـ ${targetPVs.length} من الأعضاء، ولكن تعذر تسليم إشعار البريد الإلكتروني.`)
+        : (lang === 'en'
+            ? `Assignment created for ${targetPVs.length} team member(s) successfully and notification sent.`
+            : `تم إنشاء التكليف وإرسال الإشعار إلى ${targetPVs.length} من الأعضاء بنجاح.`));
     } catch (err: any) {
       console.error('Failed to create assignment:', err);
       alert(
@@ -563,6 +569,37 @@ export default function AdminDashboard({
   return (
     <div className={`min-h-screen bg-editorial-bg py-8 px-4 sm:px-6 lg:px-8 font-sans ${isRtl ? 'rtl' : 'ltr'}`}>
       <div className="max-w-7xl mx-auto space-y-8">
+
+        {membersLoadState === 'loading' && (
+          <div className="editorial-card p-4 flex items-center gap-3 text-sm text-[#5C130F]" role="status">
+            <RefreshCw className="w-4 h-4 animate-spin text-[#BA8332]" />
+            {lang === 'en' ? 'Loading member records…' : 'جارٍ تحميل سجلات الأعضاء…'}
+          </div>
+        )}
+
+        {membersLoadState === 'error' && (
+          <div className="editorial-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-red-300 text-sm text-red-900" role="alert">
+            <span>
+              {lang === 'en'
+                ? `Member records could not be loaded: ${membersLoadError}`
+                : `تعذر تحميل سجلات الأعضاء: ${membersLoadError}`}
+            </span>
+            <button
+              type="button"
+              onClick={onRetryMembers}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#5C130F] text-white hover:bg-[#3A1A14] transition-colors"
+            >
+              <RefreshCw className="w-4 h-4" />
+              {lang === 'en' ? 'Retry' : 'إعادة المحاولة'}
+            </button>
+          </div>
+        )}
+
+        {membersLoadState === 'loaded' && users.length === 0 && (
+          <div className="editorial-card p-4 text-sm text-[#5C130F]" role="status">
+            {lang === 'en' ? 'No member records were found.' : 'لم يتم العثور على سجلات أعضاء.'}
+          </div>
+        )}
         
         {/* TOP HEADER BANNER (3-PANEL EDITORIAL TRANSLUCENT CARDS WITH ROUNDED CORNERS) */}
         <div className="flex flex-col lg:flex-row items-stretch justify-between gap-4">
@@ -606,40 +643,34 @@ export default function AdminDashboard({
               <span className="text-[10px] font-sans font-semibold uppercase tracking-wider text-[#5C130F]">
                 {t.safarModeToggleLabel}
               </span>
-              <button
-                type="button"
-                onClick={() => onToggleSafarMode && onToggleSafarMode(!isSafarModeEnabled)}
-                className={`w-[40px] h-[22px] rounded-full p-0.5 transition-colors cursor-pointer focus:outline-none ${
-                  isSafarModeEnabled ? 'bg-[#BA8332]' : 'bg-[#5C130F]/20'
-                }`}
-                title={isSafarModeEnabled ? 'Turn Safar Mode OFF' : 'Turn Safar Mode ON'}
-              >
-                <div
-                  className={`w-4 h-4 rounded-full bg-white transition-transform duration-200 shadow-sm ${
-                    isSafarModeEnabled ? 'translate-x-[18px]' : 'translate-x-0'
+              {isSafarModeConfirmed ? (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={t.safarModeToggleLabel}
+                  aria-checked={isSafarModeEnabled}
+                  disabled={isSavingSafarMode || !onToggleSafarMode}
+                  onClick={toggleSafarMode}
+                  className={`w-[40px] h-[22px] rounded-full p-0.5 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#5C130F] disabled:opacity-50 ${
+                    isSafarModeEnabled ? 'bg-[#BA8332]' : 'bg-[#5C130F]/20'
                   }`}
-                />
-              </button>
+                  title={isSafarModeEnabled ? 'Turn Safar Mode OFF' : 'Turn Safar Mode ON'}
+                >
+                  <span
+                    className={`block w-4 h-4 rounded-full bg-white transition-transform duration-200 shadow-sm ${
+                      isSafarModeEnabled ? 'translate-x-[18px]' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              ) : null}
             </div>
 
-            <div>
-              {isSafarModeEnabled ? (
-                <span className="text-[9px] sm:text-[10px] font-sans font-semibold px-2.5 py-1 bg-[#BA8332] text-white rounded-md uppercase tracking-wider inline-flex items-center gap-1.5 shadow-xs">
-                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                  {t.safarModeStatusOn}
-                </span>
-              ) : (
-                <span className="text-[9px] sm:text-[10px] font-sans font-semibold px-2.5 py-1 bg-[rgba(186,131,50,0.15)] text-[#5C130F] rounded-md uppercase tracking-wider inline-flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#5C130F]" />
-                  Inactive — Moula's TUS
-                </span>
-              )}
-            </div>
+            <SafarModeBadge lang={lang} status={safarModeStatus} onRetry={onRetrySafarMode} />
           </div>
 
           {/* Panel 3 — Admin Profile Block */}
           <div
-            className="w-full lg:w-[310px] shrink-0 p-4 sm:p-5 flex items-center justify-between gap-3.5 transition-all rounded-[14px] overflow-hidden"
+            className="relative isolate w-full lg:w-[310px] shrink-0 p-4 sm:p-5 flex items-center justify-between gap-3.5 transition-all rounded-[14px] overflow-hidden"
             style={{
               backgroundColor: 'rgba(246, 237, 218, 0.9)',
               border: '1px solid rgba(92, 19, 15, 0.15)',
@@ -658,26 +689,20 @@ export default function AdminDashboard({
               <span className="text-[9px] bg-[#BA8332] text-white font-sans font-semibold px-2.5 py-0.5 rounded-md uppercase tracking-wider inline-block mt-1 text-center">
                 {lang === 'en' ? 'Administrator' : 'الشيخ المدير'}
               </span>
+              {onEditProfile && (
+                <button type="button" onClick={onEditProfile} className="mt-2 block w-fit cursor-pointer text-sm font-semibold text-[#5C130F] underline underline-offset-4 hover:text-[#783729] after:absolute after:inset-0 after:z-[1] after:rounded-[14px] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-editorial-accent">
+                  {t.editProfile}
+                </button>
+              )}
             </div>
 
             {/* Admin Profile avatar with Camera Upload Badge */}
-            <div className="relative group cursor-pointer shrink-0" title="Click camera button to upload/change profile photo (DP)">
-              <AvatarPlaceholder
-                src={currentUser.avatarUrl}
-                alt={currentUser.fullName}
-                sizeClassName="w-16 h-16"
-                iconSizeClassName="w-7 h-7"
-                className="border-2 border-[#BA8332]"
-              />
-              <label className="absolute -bottom-1 -right-1 bg-[#BA8332] hover:bg-[#a06e28] text-white p-1.5 rounded-full shadow-md cursor-pointer transition-transform hover:scale-110 border border-white flex items-center justify-center">
-                {isUploadingDp ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Camera className="w-3.5 h-3.5" />
-                )}
-                <input type="file" accept="image/*" className="hidden" onChange={handleUploadDpPhoto} disabled={isUploadingDp} />
-              </label>
-            </div>
+            <ProfilePhotoUpload
+              src={currentUser.avatarUrl}
+              name={currentUser.fullName}
+              itsNumber={currentUser.itsNumber}
+              onUploaded={url => onUpdateAvatar?.(currentUser.itsNumber, url)}
+            />
           </div>
 
         </div>
@@ -697,7 +722,7 @@ export default function AdminDashboard({
           <div className="editorial-card p-5 flex items-center justify-between">
             <div>
               <p className="text-[10px] text-[#5C130F] uppercase tracking-wider font-sans font-semibold">{lang === 'en' ? 'Coverage Schedule' : 'التكليفات المجدولة'}</p>
-              <p className="text-2xl font-mono font-bold text-[#5C130F] mt-1">{assignments.length}</p>
+              <p className="text-2xl font-mono font-bold text-[#5C130F] mt-1">{assignments.filter(a => !a.deletedAt).length}</p>
             </div>
             <div className="p-3 bg-white/40 border border-[#BA8332]/30 text-[#BA8332]">
               <Calendar className="w-6 h-6" />
@@ -847,6 +872,7 @@ export default function AdminDashboard({
             canAssignCoverage={true}
             onAddAssignment={onAddAssignment}
             onUpdateAssignment={onUpdateAssignment}
+            onDeleteAssignment={currentUser.status === 'approved' && hasRole(currentUser, 'admin') ? onDeleteAssignment : undefined}
             onReassignSlot={onReassignSlot}
             onAddMiqaat={onAddMiqaat}
             onAddZone={onAddZone}
@@ -866,6 +892,7 @@ export default function AdminDashboard({
             users={users}
             lang={lang}
             canStarOverride={true}
+            onGradeSubmission={currentUser.status === 'approved' && hasRole(currentUser, 'admin') ? onGradeSubmission : undefined}
             onSaveRatingOverride={onSaveRatingOverride}
           />
         )}

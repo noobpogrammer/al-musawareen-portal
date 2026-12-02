@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { UserProfile, Assignment, ShotReport, SharafEventDef, SharafAllocation, MiqaatDef, Zone, Topic, AssignmentNotification, HRPermissions, UserRole, DataDumpRecord, getUserRoles, DEFAULT_HR_PERMISSIONS, MiqaatRequest } from './types';
+import React, { useState, useEffect, useRef } from 'react';
+import { UserProfile, Assignment, ShotReport, SharafEventDef, SharafAllocation, MiqaatDef, Zone, Topic, AssignmentNotification, HRPermissions, UserRole, DataDumpRecord, getUserRoles, hasRole, DEFAULT_HR_PERMISSIONS, MiqaatRequest } from './types';
 import { LanguageType } from './utils/translations';
 import { 
   mapAssignmentFromDb, 
@@ -23,6 +23,7 @@ import Navbar from './components/Navbar';
 import PublicPortal from './components/PublicPortal';
 import LoginPortal from './components/LoginPortal';
 import RegistrationPortal from './components/RegistrationPortal';
+import MemberProfilePage from './components/MemberProfilePage';
 import ForgotPasswordPortal from './components/ForgotPasswordPortal';
 import ResetPasswordPortal from './components/ResetPasswordPortal';
 import AdminDashboard from './components/AdminDashboard';
@@ -30,20 +31,9 @@ import SubmissionPortal from './components/SubmissionPortal';
 import SharafPortal from './components/SharafPortal';
 import { supabase } from './utils/supabaseClient';
 import { cleanAuthUrlParams, detectAuthActionFromUrl } from './utils/authHelpers';
-
-// Helper to ensure admin profile attributes match current mock data even if restored from stale localStorage
-const sanitizeUserProfile = (u: UserProfile): UserProfile => {
-  if (u.itsNumber === '40486680' || (u.fullName && (u.fullName.includes('Ramzan') || u.fullName.includes('Bailokhandwala'))) || (u.email && (u.email.includes('ramzan') || u.email.includes('bailokhandwala')))) {
-    return {
-      ...u,
-      fullName: 'Sheikh Ibrahim Bhai Lokhandwala',
-      fullNameAr: 'الشيخ إبراهيم بهائي لوكهند والا',
-      email: 'ibrahim.lokhandwala@almusawareen.org',
-      avatarUrl: u.avatarUrl || (u as any).dp_url || (u as any).avatar_url
-    };
-  }
-  return u;
-};
+import { uploadRegistrationPhoto } from './utils/profilePhotos';
+import { mapMemberDetails, memberDetailsColumns, type MemberDetailsUpdate } from './utils/memberProfile';
+import { readSafarModeStatus, type SafarModeStatus } from './utils/safarMode';
 
 export default function App() {
   // 1. Core State Hooks
@@ -51,13 +41,23 @@ export default function App() {
     const saved = localStorage.getItem('al_musawareen_session');
     if (!saved) return null;
     try {
-      return sanitizeUserProfile(JSON.parse(saved));
+      return JSON.parse(saved) as UserProfile;
     } catch {
       return null;
     }
   });
 
   const [users, setUsers] = useState<UserProfile[]>([]);
+  const [authInitialized, setAuthInitialized] = useState(false);
+  const [profileReady, setProfileReady] = useState(false);
+  const [canRecoverEmail, setCanRecoverEmail] = useState(false);
+  const [profileEditorUserId, setProfileEditorUserId] = useState<string | null>(null);
+  const [authenticatedUserId, setAuthenticatedUserId] = useState<string | null>(null);
+  const authUserIdRef = useRef<string | null>(null);
+  const membersOwnerIdRef = useRef<string | null>(null);
+  const [membersLoadState, setMembersLoadState] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+  const [membersLoadError, setMembersLoadError] = useState('');
+  const [membersRetry, setMembersRetry] = useState(0);
 
   // Supabase-backed assignments (authoritative DB source)
   const [assignments, setAssignments] = useState<Assignment[]>([]);
@@ -75,7 +75,9 @@ export default function App() {
   });
 
   // Supabase-backed global Safar Mode (authoritative DB source)
-  const [isSafarModeEnabled, setIsSafarModeEnabled] = useState<boolean>(true);
+  const [safarMode, setSafarMode] = useState<{ userId: string; status: SafarModeStatus } | null>(null);
+  const [safarModeRetry, setSafarModeRetry] = useState(0);
+  const safarModeStatus = safarMode?.userId === authenticatedUserId ? safarMode.status : 'loading';
 
   // Supabase-backed Sharaf Event Types List
   const [sharafEvents, setSharafEvents] = useState<SharafEventDef[]>([]);
@@ -95,6 +97,7 @@ export default function App() {
   // Supabase-backed Miqaat Requests (authoritative DB source)
   const [miqaatRequests, setMiqaatRequests] = useState<MiqaatRequest[]>([]);
 
+  const [registrationPhotoNotice, setRegistrationPhotoNotice] = useState('');
   const [activeView, setActiveView] = useState<string>(() => {
     const authAction = detectAuthActionFromUrl();
     if (authAction === 'recovery') return 'resetPassword';
@@ -102,7 +105,7 @@ export default function App() {
     const savedUser = localStorage.getItem('al_musawareen_session');
     if (savedUser) {
       try {
-        const parsed = sanitizeUserProfile(JSON.parse(savedUser));
+        const parsed = JSON.parse(savedUser) as UserProfile;
         return parsed.role === 'admin' ? 'admin' : 'submit';
       } catch {
         return 'public';
@@ -121,43 +124,92 @@ export default function App() {
   // Load and listen to Supabase Auth State
   useEffect(() => {
     const authAction = detectAuthActionFromUrl();
+    let authEventReceived = false;
 
     if (authAction === 'recovery') {
       setActiveView('resetPassword');
     }
 
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (authAction === 'recovery') {
-        setActiveView('resetPassword');
-        return;
-      }
-      if (session?.user) {
-        loadUserProfile(session.user.id);
-      }
-    });
-
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      authEventReceived = true;
+      const userId = session?.user.id ?? null;
+      authUserIdRef.current = userId;
+      setAuthenticatedUserId(userId);
+      setCanRecoverEmail(session?.user.app_metadata.it_support === true);
+      setAuthInitialized(true);
+
       if (event === 'PASSWORD_RECOVERY') {
+        setProfileReady(true);
         setActiveView('resetPassword');
         return;
       }
 
-      if (event === 'SIGNED_IN' && session?.user) {
-        setActiveView(current => {
-          if (current === 'resetPassword') return 'resetPassword';
-          loadUserProfile(session.user.id);
-          return current;
-        });
-      } else if (event === 'SIGNED_OUT') {
+      if (event === 'SIGNED_OUT' || !session?.user) {
         setCurrentUser(null);
+        setProfileEditorUserId(null);
+        setUsers([]);
+        membersOwnerIdRef.current = null;
+        setProfileReady(true);
+        setMembersLoadState('idle');
+        setMembersLoadError('');
         localStorage.removeItem('al_musawareen_session');
         setActiveView(prev => {
           const persistentViews = ['pendingApproval', 'accountRejected', 'login', 'register', 'forgotPassword', 'resetPassword'];
           return persistentViews.includes(prev) ? prev : 'public';
         });
-      } else if (event === 'USER_UPDATED' && session?.user) {
-        loadUserProfile(session.user.id);
+      } else if (authAction !== 'recovery') {
+        if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION' || event === 'USER_UPDATED') {
+          if (event !== 'USER_UPDATED') {
+            setCurrentUser(null);
+            setProfileReady(false);
+            localStorage.removeItem('al_musawareen_session');
+          }
+          window.setTimeout(() => {
+            void loadUserProfile(session.user.id);
+          }, 0);
+        }
+      } else {
+        setProfileReady(true);
+        setActiveView('resetPassword');
       }
+    });
+
+    void supabase.auth.getSession().then(({ data: { session }, error }) => {
+      if (authEventReceived) return;
+      if (error) throw error;
+
+      const userId = session?.user.id ?? null;
+      authUserIdRef.current = userId;
+      setAuthenticatedUserId(userId);
+      setCanRecoverEmail(session?.user.app_metadata.it_support === true);
+      setAuthInitialized(true);
+
+      if (authAction === 'recovery') {
+        setProfileReady(true);
+        setActiveView('resetPassword');
+      } else if (session?.user) {
+        setCurrentUser(null);
+        setProfileReady(false);
+        localStorage.removeItem('al_musawareen_session');
+        window.setTimeout(() => {
+          void loadUserProfile(session.user.id);
+        }, 0);
+      } else {
+        setCurrentUser(null);
+        setProfileReady(true);
+        localStorage.removeItem('al_musawareen_session');
+        setActiveView('public');
+      }
+    }).catch(error => {
+      if (authEventReceived) return;
+      console.error('Failed to initialize Supabase authentication:', error);
+      authUserIdRef.current = null;
+      setAuthenticatedUserId(null);
+      setCurrentUser(null);
+      localStorage.removeItem('al_musawareen_session');
+      setProfileReady(true);
+      setAuthInitialized(true);
+      setActiveView(authAction === 'recovery' ? 'resetPassword' : 'public');
     });
 
     return () => {
@@ -165,59 +217,74 @@ export default function App() {
     };
   }, []);
 
-  // Fetch all registered members and data dumps from Supabase database
+  // Load shared operational data only after Supabase has restored an authenticated session.
   useEffect(() => {
+    if (!authenticatedUserId || !profileReady) {
+      if (authenticatedUserId) return;
+      setUsers([]);
+      membersOwnerIdRef.current = null;
+      setMembersLoadState('idle');
+      setMembersLoadError('');
+      return;
+    }
+
+    let isCurrent = true;
+    let membersLoaded = false;
+    if (membersOwnerIdRef.current !== authenticatedUserId) {
+      setUsers([]);
+      membersOwnerIdRef.current = authenticatedUserId;
+    }
+    setMembersLoadState('loading');
+    setMembersLoadError('');
+
     const fetchMembersAndDumps = async () => {
       try {
-        const { data: dbMembers, error } = await supabase.from('members').select('*');
-        if (!error && dbMembers && dbMembers.length > 0) {
-          const mappedMembers: UserProfile[] = dbMembers.map(member => ({
-            itsNumber: member.its_id,
-            fullName: member.full_name,
-            fullNameAr: member.full_name_ar,
-            role: member.role as any,
-            roles: member.roles || (member.role ? [member.role] : undefined),
-            hrPermissions: member.hr_permissions || (member.role === 'coordinator' ? DEFAULT_HR_PERMISSIONS : undefined),
-            mobile: member.mobile,
-            email: member.email,
-            avatarUrl: member.dp_url || member.avatar_url || member.avatarUrl,
-            cityRaza: member.city_raza,
-            mohalla: member.mohalla,
-            status: member.status as any,
-            sharafStatus: member.sharaf_status as any,
-            sharafZone: member.sharaf_zone,
-            sharafSeat: member.sharaf_seat,
-            createdAt: member.created_at,
-            cameras: member.cameras,
-            lenses: member.lenses,
-            otherEquipment: member.other_equipment
-          }));
+        const { data: dbMembers, error: membersError } = await supabase.from('members').select('*');
+        if (membersError) throw membersError;
+        if (!isCurrent) return;
 
-          setUsers(mappedMembers);
+        const mappedMembers: UserProfile[] = (dbMembers || []).map(member => ({
+          ...mapMemberDetails(member),
+          itsNumber: member.its_id,
+          role: member.role as any,
+          roles: member.roles || (member.role ? [member.role] : undefined),
+          hrPermissions: member.hr_permissions || (member.role === 'coordinator' ? DEFAULT_HR_PERMISSIONS : undefined),
+          mobile: member.mobile,
+          email: member.email,
+          avatarUrl: member.dp_url || member.avatar_url || member.avatarUrl,
+          status: member.status as any,
+          sharafStatus: member.sharaf_status as any,
+          sharafZone: member.sharaf_zone,
+          sharafSeat: member.sharaf_seat,
+          createdAt: member.created_at
+        }));
 
-          // Immediately sync Supabase dp_url into active logged-in user profile
-          setCurrentUser(prevUser => {
-            if (!prevUser) return null;
-            const dbMatch = mappedMembers.find(m => m.itsNumber === prevUser.itsNumber);
-            if (dbMatch) {
-              const updatedUser = { 
-                ...prevUser, 
-                avatarUrl: dbMatch.avatarUrl || prevUser.avatarUrl,
-                hrPermissions: dbMatch.hrPermissions || prevUser.hrPermissions,
-                roles: dbMatch.roles || prevUser.roles
-              };
-              localStorage.setItem('al_musawareen_session', JSON.stringify(updatedUser));
-              return updatedUser;
-            }
-            return prevUser;
-          });
-        }
+        setUsers(mappedMembers);
+        membersLoaded = true;
+        setMembersLoadState('loaded');
+
+        setCurrentUser(prevUser => {
+          if (!prevUser) return null;
+          const dbMatch = mappedMembers.find(m => m.itsNumber === prevUser.itsNumber);
+          if (dbMatch) {
+            const updatedUser = {
+              ...prevUser,
+              avatarUrl: dbMatch.avatarUrl || prevUser.avatarUrl,
+              hrPermissions: dbMatch.hrPermissions || prevUser.hrPermissions,
+              roles: dbMatch.roles || prevUser.roles
+            };
+            localStorage.setItem('al_musawareen_session', JSON.stringify(updatedUser));
+            return updatedUser;
+          }
+          return prevUser;
+        });
 
         // Fetch Assignments from Supabase
         const { data: dbAssignments, error: assignErr } = await supabase
           .from('assignments')
           .select('*')
           .order('date', { ascending: false });
+        if (!isCurrent) return;
         if (!assignErr && dbAssignments) {
           setAssignments(dbAssignments.map(mapAssignmentFromDb));
         } else if (assignErr) {
@@ -229,6 +296,7 @@ export default function App() {
           .from('assignment_notifications')
           .select('*')
           .order('timestamp', { ascending: false });
+        if (!isCurrent) return;
         if (!notifsErr && dbNotifs) {
           setNotifications(dbNotifs.map(mapNotificationFromDb));
         } else if (notifsErr) {
@@ -237,6 +305,7 @@ export default function App() {
 
         // Fetch Data Dump records from Supabase
         const { data: dbDumps, error: dumpErr } = await supabase.from('data_dumps').select('*');
+        if (!isCurrent) return;
         if (!dumpErr && dbDumps) {
           const mappedDumps: DataDumpRecord[] = dbDumps.map(d => ({
             id: d.id,
@@ -265,6 +334,7 @@ export default function App() {
 
         // Fetch Shot Reports from Supabase
         const { data: dbReports, error: reportsErr } = await supabase.from('shot_reports').select('*');
+        if (!isCurrent) return;
         if (!reportsErr && dbReports && dbReports.length > 0) {
           const mappedReports: ShotReport[] = dbReports.map(sr => ({
             id: sr.id,
@@ -291,6 +361,7 @@ export default function App() {
           .from('miqaat_requests')
           .select('*')
           .order('created_at', { ascending: false });
+        if (!isCurrent) return;
         if (!miqaatReqsErr && dbMiqaatReqs) {
           setMiqaatRequests(dbMiqaatReqs.map(mapMiqaatRequestFromDb));
         } else if (miqaatReqsErr) {
@@ -302,6 +373,7 @@ export default function App() {
           .from('sharaf_allocations')
           .select('*')
           .order('date', { ascending: false });
+        if (!isCurrent) return;
         if (!allocErr && dbAllocations) {
           setSharafAllocations(dbAllocations.map(mapSharafAllocationFromDb));
         } else if (allocErr) {
@@ -313,6 +385,7 @@ export default function App() {
           .from('sharaf_events')
           .select('*')
           .order('name', { ascending: true });
+        if (!isCurrent) return;
         if (!eventsErr && dbEvents) {
           setSharafEvents(dbEvents.map(mapSharafEventFromDb));
         } else if (eventsErr) {
@@ -324,6 +397,7 @@ export default function App() {
           .from('miqaats')
           .select('*')
           .order('name', { ascending: true });
+        if (!isCurrent) return;
         if (!miqaatsErr && dbMiqaats) {
           setMiqaats(dbMiqaats.map(mapMiqaatFromDb));
         } else if (miqaatsErr) {
@@ -335,6 +409,7 @@ export default function App() {
           .from('zones')
           .select('*')
           .order('name', { ascending: true });
+        if (!isCurrent) return;
         if (!zonesErr && dbZones) {
           setZones(dbZones.map(mapZoneFromDb));
         } else if (zonesErr) {
@@ -346,31 +421,79 @@ export default function App() {
           .from('topics')
           .select('*')
           .order('name', { ascending: true });
+        if (!isCurrent) return;
         if (!topicsErr && dbTopics) {
           setTopics(dbTopics.map(mapTopicFromDb));
         } else if (topicsErr) {
           console.warn('Failed to load topics from Supabase:', topicsErr);
         }
 
-        // Fetch Global Safar Mode from Supabase App Settings
-        const { data: dbSafarSetting, error: safarErr } = await supabase
-          .from('app_settings')
-          .select('value')
-          .eq('key', 'safar_mode')
-          .maybeSingle();
-        if (!safarErr && dbSafarSetting && dbSafarSetting.value !== undefined) {
-          const val = dbSafarSetting.value;
-          setIsSafarModeEnabled(typeof val === 'boolean' ? val : Boolean(val?.enabled ?? val));
-        } else if (safarErr) {
-          console.warn('Failed to load safar_mode setting from Supabase:', safarErr);
-        }
       } catch (err) {
+        if (!isCurrent) return;
         console.warn('Could not fetch data from Supabase:', err);
+        if (!membersLoaded) {
+          const message = err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+            ? err.message
+            : 'Unable to load member records.';
+          setMembersLoadError(message);
+          setMembersLoadState('error');
+        }
       }
     };
 
-    fetchMembersAndDumps();
-  }, []);
+    void fetchMembersAndDumps();
+    return () => {
+      isCurrent = false;
+    };
+  }, [authenticatedUserId, profileReady, membersRetry]);
+
+  useEffect(() => {
+    if (!authenticatedUserId || !profileReady) {
+      setSafarMode(null);
+      return;
+    }
+
+    let current = true;
+    setSafarMode({ userId: authenticatedUserId, status: 'loading' });
+
+    const loadSafarMode = async () => {
+      try {
+        const { data, error } = await supabase.from('app_settings')
+          .select('value').eq('key', 'safar_mode').maybeSingle();
+        if (error) throw error;
+        if (current) setSafarMode({ userId: authenticatedUserId, status: readSafarModeStatus(data?.value) });
+      } catch (error) {
+        if (!current) return;
+        console.warn('Failed to load Safar Mode from Supabase:', error);
+        setSafarMode({ userId: authenticatedUserId, status: 'unavailable' });
+      }
+    };
+
+    void loadSafarMode();
+    return () => { current = false; };
+  }, [authenticatedUserId, profileReady, safarModeRetry]);
+
+  useEffect(() => {
+    if (!authenticatedUserId || !profileReady) return;
+    let active = true;
+    const reloadAssignments = async () => {
+      const { data, error } = await supabase.from('assignments').select('*').order('date', { ascending: false });
+      if (active && !error && data) setAssignments(data.map(mapAssignmentFromDb));
+    };
+    const channel = supabase.channel(`assignments:${authenticatedUserId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'assignments' }, () => {
+        void reloadAssignments();
+      })
+      .subscribe(status => {
+        if (status === 'SUBSCRIBED') void reloadAssignments();
+      });
+    window.addEventListener('focus', reloadAssignments);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', reloadAssignments);
+      void supabase.removeChannel(channel);
+    };
+  }, [authenticatedUserId, profileReady]);
 
   const loadUserProfile = async (userId: string) => {
     try {
@@ -379,9 +502,15 @@ export default function App() {
         .select('*')
         .eq('id', userId)
         .single();
+
+      if (authUserIdRef.current !== userId) return;
+      if (error) throw error;
       
       if (member) {
         cleanAuthUrlParams();
+        const avatarUrl = member.status === 'rejected' ? member.dp_url : await uploadRegistrationPhoto(userId, member.dp_url);
+        if (authUserIdRef.current !== userId) return;
+        setRegistrationPhotoNotice('');
 
         // Enforce strict Admin Approval gate: non-admin users MUST have status === 'approved'
         if (member.role !== 'admin' && member.status !== 'approved') {
@@ -395,27 +524,22 @@ export default function App() {
         }
 
         const profile: UserProfile = {
+          ...mapMemberDetails(member),
           itsNumber: member.its_id,
-          fullName: member.full_name,
-          fullNameAr: member.full_name_ar,
           role: member.role as any,
           roles: member.roles || (member.role ? [member.role] : undefined),
           hrPermissions: member.hr_permissions || (member.role === 'coordinator' ? DEFAULT_HR_PERMISSIONS : undefined),
           mobile: member.mobile,
           email: member.email,
-          avatarUrl: member.dp_url,
-          cityRaza: member.city_raza,
-          mohalla: member.mohalla,
+          avatarUrl: avatarUrl ?? undefined,
           status: member.status as any,
           sharafStatus: member.sharaf_status as any,
           sharafZone: member.sharaf_zone,
           sharafSeat: member.sharaf_seat,
-          createdAt: member.created_at,
-          cameras: member.cameras,
-          lenses: member.lenses,
-          otherEquipment: member.other_equipment
+          createdAt: member.created_at
         };
         setCurrentUser(profile);
+        setProfileReady(true);
         localStorage.setItem('al_musawareen_session', JSON.stringify(profile));
         setActiveView(prev => {
           if (prev === 'public' || prev === 'login' || prev === 'register' || prev === 'forgotPassword' || prev === 'resetPassword') {
@@ -434,12 +558,19 @@ export default function App() {
       }
     } catch (err) {
       console.error('Failed to load user profile:', err);
+      if (authUserIdRef.current === userId) {
+        setCurrentUser(null);
+        localStorage.removeItem('al_musawareen_session');
+        setProfileReady(true);
+        setActiveView('login');
+      }
     }
   };
 
   // Handle current user session update
   const handleLoginSuccess = (user: UserProfile) => {
     setCurrentUser(user);
+    setProfileReady(true);
     localStorage.setItem('al_musawareen_session', JSON.stringify(user));
     if (user.role === 'admin') {
       setActiveView('admin');
@@ -455,16 +586,39 @@ export default function App() {
     setActiveView('public');
   };
 
-  const handleUpdateAvatar = (its: string, avatarUrl: string) => {
-    setUsers(prev => prev.map(u => u.itsNumber === its ? { ...u, avatarUrl } : u));
+  const applyMemberProfileUpdate = (its: string, fields: Partial<UserProfile>) => {
+    setUsers(prev => prev.map(u => u.itsNumber === its ? { ...u, ...fields } : u));
     setCurrentUser(prev => {
       if (prev && prev.itsNumber === its) {
-        const updated = { ...prev, avatarUrl };
+        const updated = { ...prev, ...fields };
         localStorage.setItem('al_musawareen_session', JSON.stringify(updated));
         return updated;
       }
       return prev;
     });
+  };
+
+  const handleUpdateAvatar = (its: string, avatarUrl: string) => {
+    applyMemberProfileUpdate(its, { avatarUrl });
+  };
+
+  const handleSaveMemberProfile = async (updates: MemberDetailsUpdate) => {
+    const userId = authenticatedUserId;
+    const its = currentUser?.itsNumber;
+    if (!userId || !its) throw new Error('Please sign in again to edit your profile.');
+
+    const { data, error } = await supabase.from('members')
+      .update(updates)
+      .eq('id', userId)
+      .eq('its_id', its)
+      .select(memberDetailsColumns)
+      .single();
+    if (error) {
+      console.error('Could not save the member profile:', error.message);
+      throw new Error('Could not save your profile. Please try again.');
+    }
+
+    if (authUserIdRef.current === userId) applyMemberProfileUpdate(its, mapMemberDetails(data));
   };
 
   type OperationalEmailType =
@@ -483,9 +637,14 @@ export default function App() {
     notificationType: OperationalEmailType,
     recipientItsNumbers?: string[],
     data?: Record<string, string | number | boolean | null | undefined>
-  ) => {
+  ): Promise<boolean> => {
     try {
-      const { error } = await supabase.functions.invoke('send-operational-email', {
+      const { data: result, error } = await supabase.functions.invoke<{
+        ok: boolean;
+        attempted: number;
+        sent: number;
+        failed: number;
+      }>('send-operational-email', {
         body: {
           notificationType,
           ...(recipientItsNumbers && recipientItsNumbers.length > 0 ? { recipientItsNumbers } : {}),
@@ -495,10 +654,23 @@ export default function App() {
 
       if (error) {
         console.warn(`Operational email failed for ${notificationType}:`, error);
+        return false;
       }
+
+      if (!result || !result.ok || result.failed > 0) {
+        console.warn(`Operational email was not fully delivered for ${notificationType}:`, {
+          attempted: result?.attempted,
+          sent: result?.sent,
+          failed: result?.failed
+        });
+        return false;
+      }
+
+      return true;
     } catch (err) {
       // The database operation is authoritative. Email failure must never undo it.
       console.warn(`Operational email failed for ${notificationType}:`, err);
+      return false;
     }
   };
 
@@ -722,7 +894,7 @@ export default function App() {
   };
 
   // C. Add a new registration from portal onboarding (remains strictly PENDING until Admin approval)
-  const handleRegisterOnboard = (newUser: UserProfile) => {
+  const handleRegisterOnboard = (newUser: UserProfile, photoNotice: string) => {
     const pendingUser: UserProfile = {
       ...newUser,
       status: 'pending'
@@ -736,6 +908,7 @@ export default function App() {
       return [...prev, pendingUser];
     });
 
+    setRegistrationPhotoNotice(photoNotice);
     setActiveView('pendingApproval');
   };
 
@@ -761,20 +934,20 @@ export default function App() {
 
       if (error) {
         console.error('Failed to create assignment in Supabase:', error);
-        alert(lang === 'en' ? `Failed to create assignment: ${error.message}` : `فشل إنشاء التكليف: ${error.message}`);
-        return;
+        throw error;
       }
 
       const createdAssignment = mapAssignmentFromDb(data);
       setAssignments(prev => [createdAssignment, ...prev]);
 
-      await sendOperationalEmail(
+      return await sendOperationalEmail(
         'assignment_created',
         createdAssignment.assignedUsers,
-        { assignment: assignmentLabel(createdAssignment) }
+        { assignmentId: createdAssignment.id, assignment: assignmentLabel(createdAssignment) }
       );
     } catch (err) {
       console.error('Error in handleAddAssignment:', err);
+      throw err;
     }
   };
 
@@ -874,6 +1047,20 @@ export default function App() {
     } catch (err) {
       console.error('Error in handleReassignSlot:', err);
     }
+  };
+
+  const handleDeleteAssignment = async (assignmentId: string): Promise<void> => {
+    if (!currentUser || currentUser.status !== 'approved' || !hasRole(currentUser, 'admin')) {
+      throw new Error('Approved administrator access required.');
+    }
+    const { data, error } = await supabase.rpc('delete_assignment_safely', {
+      target_assignment_id: assignmentId
+    });
+    if (error) throw new Error(error.message);
+    if (!data) throw new Error('Assignment deletion was not confirmed.');
+    const saved = mapAssignmentFromDb(data);
+    // Keep the immutable history available to rating calculations.
+    setAssignments(prev => prev.map(a => a.id === saved.id ? saved : a));
   };
 
   const handleUpdateAssignment = async (updatedAssignment: Assignment) => {
@@ -1081,6 +1268,9 @@ export default function App() {
 
   // E. Audits and grades a shot report
   const handleGradeSubmission = async (subId: string, grade: ShotReport['grade']) => {
+    if (!currentUser || currentUser.status !== 'approved' || !hasRole(currentUser, 'admin')) {
+      throw new Error('Approved administrator access required to grade reports.');
+    }
     try {
       const { data, error } = await supabase
         .from('shot_reports')
@@ -1089,15 +1279,13 @@ export default function App() {
         .select()
         .single();
 
-      if (error) throw error;
+      if (error) throw new Error(error.message);
 
       setSubmissions(prev => prev.map(sub =>
         sub.id === subId ? { ...sub, grade: data.grade || grade } : sub
       ));
 
-      if (data.its_number) {
-        await sendOperationalEmail('assignment_graded', [data.its_number]);
-      }
+      // Review notifications are queued by the database after the grade changes.
     } catch (err) {
       console.error('Failed to persist shot report grade:', err);
       throw err;
@@ -1239,6 +1427,9 @@ export default function App() {
 
   // Sharaf Event Allocation Handlers
   const handleToggleSafarMode = async (enabled: boolean) => {
+    const userId = authUserIdRef.current;
+    if (!userId) return;
+
     try {
       const userRes = await supabase.auth.getUser();
       const { error } = await supabase
@@ -1256,7 +1447,8 @@ export default function App() {
         return;
       }
 
-      setIsSafarModeEnabled(enabled);
+      if (authUserIdRef.current !== userId) return;
+      setSafarMode({ userId, status: enabled ? 'active' : 'inactive' });
       if (!enabled && activeView === 'sharaf') {
         setActiveView(currentUser?.role === 'admin' ? 'admin' : 'submit');
       }
@@ -1494,6 +1686,30 @@ export default function App() {
     }
   }, [users, currentUser]);
 
+  if (!authInitialized || (authenticatedUserId && !profileReady)) {
+    return (
+      <div className="min-h-screen bg-editorial-bg flex flex-col items-center justify-center gap-4 text-[#5C130F]">
+        <Logo variant="primary" className="h-14" />
+        <Clock className="w-8 h-8 animate-pulse text-[#BA8332]" />
+        <p className="font-sans text-sm">{lang === 'en' ? 'Restoring your session…' : 'جارٍ استعادة جلستك…'}</p>
+      </div>
+    );
+  }
+
+  const isPortalView = activeView === 'admin' || activeView === 'submit' || activeView === 'sharaf';
+  const isProfileOpen = isPortalView && authenticatedUserId !== null && profileEditorUserId === authenticatedUserId;
+
+  const openProfile = () => {
+    if (!authenticatedUserId) return;
+    setProfileEditorUserId(authenticatedUserId);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+
+  const closeProfile = () => {
+    setProfileEditorUserId(null);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+
   return (
     <div className="min-h-screen bg-editorial-bg text-editorial-ink flex flex-col font-sans transition-all duration-300 ltr" dir="ltr">
       
@@ -1504,8 +1720,11 @@ export default function App() {
         lang={lang}
         setLang={setLang}
         activeView={activeView}
-        setActiveView={setActiveView}
-        isSafarModeEnabled={isSafarModeEnabled}
+        setActiveView={view => {
+          setProfileEditorUserId(null);
+          setActiveView(view);
+        }}
+        isSafarModeEnabled={safarModeStatus === 'active'}
         notifications={notifications}
         onMarkNotificationRead={handleMarkNotificationRead}
       />
@@ -1515,6 +1734,7 @@ export default function App() {
         {activeView === 'public' && (
           <PublicPortal
             lang={lang}
+            isSignedIn={Boolean(currentUser || authenticatedUserId)}
             onJoinClick={() => setActiveView('register')}
             onLoginClick={() => setActiveView('login')}
           />
@@ -1526,6 +1746,20 @@ export default function App() {
             onLoginSuccess={handleLoginSuccess}
             onNavigateRegister={() => setActiveView('register')}
             onNavigateForgotPassword={() => setActiveView('forgotPassword')}
+          />
+        )}
+
+        {isProfileOpen && currentUser && (
+          <MemberProfilePage
+            key={authenticatedUserId}
+            lang={lang}
+            member={currentUser}
+            onBackToPortal={closeProfile}
+            onSave={handleSaveMemberProfile}
+            onPhotoUploaded={url => handleUpdateAvatar(currentUser.itsNumber, url)}
+            onMobileVerified={mobile => applyMemberProfileUpdate(currentUser.itsNumber, { mobile })}
+            canRecoverEmail={canRecoverEmail && currentUser.status === 'approved'}
+            onEmailRecovered={(email, its) => applyMemberProfileUpdate(its, { email })}
           />
         )}
 
@@ -1582,6 +1816,7 @@ export default function App() {
                 <p className="text-center text-xs">
                   You will be able to sign in once your registration has been approved by Al Musawareen.
                 </p>
+                {registrationPhotoNotice ? <p className="text-center text-xs">{registrationPhotoNotice}</p> : null}
               </div>
 
               <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-4 border-t border-[#5C130F]/15">
@@ -1642,80 +1877,95 @@ export default function App() {
           </div>
         )}
 
-        {activeView === 'admin' && currentUser?.role === 'admin' && (
-          <AdminDashboard
-            lang={lang}
-            currentUser={currentUser}
-            users={users}
-            assignments={assignments}
-            submissions={submissions}
-            miqaats={miqaats}
-            zones={zones}
-            topics={topics}
-            dataDumps={dataDumps}
-            miqaatRequests={miqaatRequests}
-            onUpdateDataDump={handleUpdateDataDump}
-            onSaveShotReport={handleSubmitReport}
-            onApproveUser={handleApproveUser}
-            onRejectUser={handleRejectUser}
-            onUpdateUserPermissions={handleUpdateUserPermissions}
-            onUpdateAvatar={handleUpdateAvatar}
-            onAddAssignment={handleAddAssignment}
-            onUpdateAssignment={handleUpdateAssignment}
-            onReassignSlot={handleReassignSlot}
-            onGradeSubmission={handleGradeSubmission}
-            onAllocateSharaf={handleAllocateSharaf}
-            isSafarModeEnabled={isSafarModeEnabled}
-            onToggleSafarMode={handleToggleSafarMode}
-            sharafEvents={sharafEvents}
-            sharafAllocations={sharafAllocations}
-            onAddSharafAllocation={handleAddSharafAllocation}
-            onRemoveSharafAllocation={handleRemoveSharafAllocation}
-            onBulkAssignSharaf={handleBulkAssignSharaf}
-            onCreateCustomEvent={handleCreateCustomEvent}
-            onDeleteCustomEvent={handleDeleteCustomEvent}
-            onAddMiqaat={handleAddMiqaat}
-            onAddZone={handleAddZone}
-            onBulkAddZones={handleBulkAddZones}
-            onAddTopic={handleAddTopic}
-            onBulkAddTopics={handleBulkAddTopics}
-            onAddMiqaatRequest={handleAddMiqaatRequest}
-            onRespondMiqaatRequest={handleRespondMiqaatRequest}
-            onSaveRatingOverride={handleSaveRatingOverride}
-          />
-        )}
+        {isPortalView && (
+          <div hidden={isProfileOpen}>
+            {activeView === 'admin' && currentUser?.role === 'admin' && (
+              <AdminDashboard
+                lang={lang}
+                currentUser={currentUser}
+                users={users}
+                membersLoadState={membersLoadState}
+                membersLoadError={membersLoadError}
+                onRetryMembers={() => setMembersRetry(retry => retry + 1)}
+                assignments={assignments}
+                submissions={submissions}
+                miqaats={miqaats}
+                zones={zones}
+                topics={topics}
+                dataDumps={dataDumps}
+                miqaatRequests={miqaatRequests}
+                onUpdateDataDump={handleUpdateDataDump}
+                onSaveShotReport={handleSubmitReport}
+                onApproveUser={handleApproveUser}
+                onRejectUser={handleRejectUser}
+                onUpdateUserPermissions={handleUpdateUserPermissions}
+                onUpdateAvatar={handleUpdateAvatar}
+                onEditProfile={openProfile}
+                onAddAssignment={handleAddAssignment}
+                onUpdateAssignment={handleUpdateAssignment}
+                onDeleteAssignment={handleDeleteAssignment}
+                onReassignSlot={handleReassignSlot}
+                onGradeSubmission={handleGradeSubmission}
+                onAllocateSharaf={handleAllocateSharaf}
+                safarModeStatus={safarModeStatus}
+                onRetrySafarMode={() => setSafarModeRetry(retry => retry + 1)}
+                onToggleSafarMode={handleToggleSafarMode}
+                sharafEvents={sharafEvents}
+                sharafAllocations={sharafAllocations}
+                onAddSharafAllocation={handleAddSharafAllocation}
+                onRemoveSharafAllocation={handleRemoveSharafAllocation}
+                onBulkAssignSharaf={handleBulkAssignSharaf}
+                onCreateCustomEvent={handleCreateCustomEvent}
+                onDeleteCustomEvent={handleDeleteCustomEvent}
+                onAddMiqaat={handleAddMiqaat}
+                onAddZone={handleAddZone}
+                onBulkAddZones={handleBulkAddZones}
+                onAddTopic={handleAddTopic}
+                onBulkAddTopics={handleBulkAddTopics}
+                onAddMiqaatRequest={handleAddMiqaatRequest}
+                onRespondMiqaatRequest={handleRespondMiqaatRequest}
+                onSaveRatingOverride={handleSaveRatingOverride}
+              />
+            )}
 
-        {(activeView === 'submit' || activeView === 'sharaf') && currentUser && currentUser.role !== 'admin' && (
-          <SubmissionPortal
-            lang={lang}
-            currentUser={currentUser}
-            users={users}
-            assignments={assignments}
-            submissions={submissions}
-            zones={zones}
-            topics={topics}
-            miqaats={miqaats}
-            dataDumps={dataDumps}
-            miqaatRequests={miqaatRequests}
-            onUpdateDataDump={handleUpdateDataDump}
-            onSubmitReport={handleSubmitReport}
-            onRespondAssignment={handleRespondAssignment}
-            onAddAssignment={handleAddAssignment}
-            onUpdateAssignment={handleUpdateAssignment}
-            onUpdateAvatar={handleUpdateAvatar}
-            onAddMiqaat={handleAddMiqaat}
-            onAddZone={handleAddZone}
-            onBulkAddZones={handleBulkAddZones}
-            onAddTopic={handleAddTopic}
-            onBulkAddTopics={handleBulkAddTopics}
-            onGradeSubmission={handleGradeSubmission}
-            onAddMiqaatRequest={handleAddMiqaatRequest}
-            onRespondMiqaatRequest={handleRespondMiqaatRequest}
-            onSaveRatingOverride={handleSaveRatingOverride}
-            isSafarModeEnabled={isSafarModeEnabled}
-            sharafAllocations={sharafAllocations}
-            initialTab={activeView === 'sharaf' ? 'sharaf' : 'assigned'}
-          />
+            {(activeView === 'submit' || activeView === 'sharaf') && currentUser && currentUser.role !== 'admin' && (
+              <SubmissionPortal
+                lang={lang}
+                currentUser={currentUser}
+                users={users}
+                membersLoadState={membersLoadState}
+                membersLoadError={membersLoadError}
+                onRetryMembers={() => setMembersRetry(retry => retry + 1)}
+                assignments={assignments}
+                submissions={submissions}
+                zones={zones}
+                topics={topics}
+                miqaats={miqaats}
+                dataDumps={dataDumps}
+                miqaatRequests={miqaatRequests}
+                onUpdateDataDump={handleUpdateDataDump}
+                onSubmitReport={handleSubmitReport}
+                onRespondAssignment={handleRespondAssignment}
+                onAddAssignment={handleAddAssignment}
+                onUpdateAssignment={handleUpdateAssignment}
+                onUpdateAvatar={handleUpdateAvatar}
+                onEditProfile={openProfile}
+                onAddMiqaat={handleAddMiqaat}
+                onAddZone={handleAddZone}
+                onBulkAddZones={handleBulkAddZones}
+                onAddTopic={handleAddTopic}
+                onBulkAddTopics={handleBulkAddTopics}
+                onGradeSubmission={handleGradeSubmission}
+                onAddMiqaatRequest={handleAddMiqaatRequest}
+                onRespondMiqaatRequest={handleRespondMiqaatRequest}
+                onSaveRatingOverride={handleSaveRatingOverride}
+                safarModeStatus={safarModeStatus}
+                onRetrySafarMode={() => setSafarModeRetry(retry => retry + 1)}
+                sharafAllocations={sharafAllocations}
+                initialTab={activeView === 'sharaf' ? 'sharaf' : 'assigned'}
+              />
+            )}
+          </div>
         )}
       </main>
 

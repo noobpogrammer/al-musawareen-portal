@@ -99,6 +99,7 @@ export default function DataDumpView({
 
     // Normal Coverage Assignments
     assignments.forEach(as => {
+      if (as.deletedAt) return;
       const tpList: string[] = Array.isArray(as.topics) && as.topics.length > 0
         ? as.topics
         : (typeof as.topic === 'string' ? [as.topic] : (Array.isArray(as.topic) ? as.topic : ['General Coverage']));
@@ -213,13 +214,16 @@ export default function DataDumpView({
 
     const item = selectedItem;
     return item.assignedUsers.map(its => {
-      const u = users.find(user => user.itsNumber === its) || {
+      const u: UserProfile = users.find(user => user.itsNumber === its) || {
         itsNumber: its,
         fullName: `Member (${its})`,
         role: 'photographer' as const,
         status: 'approved' as const,
         email: '',
-        mobile: '—'
+        mobile: '—',
+        cityRaza: '',
+        sharafStatus: 'none',
+        createdAt: ''
       };
 
       // Check Drive Link
@@ -754,7 +758,7 @@ export default function DataDumpView({
                         assignmentId: selectedItem.id,
                         assignmentTitle: selectedItem.title,
                         driveLink: item.driveLinkUrl || '',
-                        submissionMethod: deliveryType,
+                        submissionMethod: deliveryType === 'card' ? 'physical_card' : 'drive',
                         touchPointCompletionMode: localState.mode,
                         completionPercentOverride: localState.percentOverride,
                         completedTouchPoints: localState.completedTouchPoints,

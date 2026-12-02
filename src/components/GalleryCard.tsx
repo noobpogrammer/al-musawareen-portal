@@ -2,10 +2,11 @@ import React from 'react';
 
 interface GalleryCardProps {
   key?: React.Key;
-  url: string;
+  url?: string | null;
   title: string;
   location: string;
   credit: string;
+  placeholderLabel: string;
   capturedByLabel?: string;
   className?: string;
 }
@@ -15,6 +16,7 @@ export default function GalleryCard({
   title,
   location,
   credit,
+  placeholderLabel,
   capturedByLabel = 'Captured by',
   className = ''
 }: GalleryCardProps) {
@@ -22,15 +24,22 @@ export default function GalleryCard({
     <div 
       className={`group relative border border-[rgba(92,19,15,0.15)] shadow-[0_1px_3px_rgba(92,19,15,0.08)] transition-all duration-200 hover:border-[#5C130F] flex flex-col ${className}`}
     >
-      {/* Full-bleed photo container (Untouched photo, full opacity, full color) */}
-      <div className="relative aspect-video w-full overflow-hidden bg-black/5">
-        <img
-          src={url}
-          alt={title}
-          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-          referrerPolicy="no-referrer"
-          loading="lazy"
-        />
+      <div className="relative aspect-video w-full overflow-hidden bg-[#F6EDDA]">
+        {url ? (
+          <img
+            src={url}
+            alt={title}
+            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+            referrerPolicy="no-referrer"
+            loading="lazy"
+          />
+        ) : (
+          <div className="grid h-full place-items-center px-4 text-center">
+            <p className="rounded-sm border border-dashed border-[#5C130F]/25 px-4 py-2 text-sm font-medium text-[#5C130F]">
+              {placeholderLabel}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Translucent Cream Info Strip below photo */}

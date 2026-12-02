@@ -139,6 +139,8 @@ export interface MiqaatDef {
 
 export interface Assignment {
   id: string;
+  deletedAt?: string;
+  deletedBy?: string;
   date: string;
   fromTime?: string;
   toTime?: string;

@@ -278,42 +278,42 @@ export const INITIAL_SUBMISSIONS: ShotReport[] = [
 
 export const MOCK_GALLERY_IMAGES = [
   {
-    url: 'https://images.unsplash.com/photo-1542810634-71277d95dcbb?q=80&w=800&auto=format&fit=crop',
+    url: null,
     titleEn: 'Main Masjid Illumination',
     titleAr: 'إنارة المسجد الجامع',
     location: 'Karachi South',
     credit: 'Al Musawareen Archive'
   },
   {
-    url: 'https://images.unsplash.com/photo-1564507592333-c60657eea523?q=80&w=800&auto=format&fit=crop',
+    url: null,
     titleEn: 'Devotion of Mumineen',
     titleAr: 'خشوع المؤمنين',
     location: 'Sahn-e-Masjid',
     credit: 'Taher Kotwala'
   },
   {
-    url: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?q=80&w=800&auto=format&fit=crop',
+    url: null,
     titleEn: 'Community Khidmat',
     titleAr: 'خدمة المؤمنين',
     location: 'Saddar Zone',
     credit: 'Husain Shabbir'
   },
   {
-    url: 'https://images.unsplash.com/photo-1591604466107-ec97de577aff?q=80&w=800&auto=format&fit=crop',
+    url: null,
     titleEn: 'Preparation & Architecture',
     titleAr: 'تحضيرات وعمارة الميقات',
     location: 'Taheri Masjid',
     credit: 'Al Musawareen Video Team'
   },
   {
-    url: 'https://images.unsplash.com/photo-1584551246679-0daf3d275d0f?q=80&w=800&auto=format&fit=crop',
+    url: null,
     titleEn: 'Spiritual Shrines',
     titleAr: 'أعتاب طاهرة',
     location: 'Mazar-e-Qutbi',
     credit: 'Mustafa Murshid'
   },
   {
-    url: 'https://images.unsplash.com/photo-1512632578888-169bbbc64f33?q=80&w=800&auto=format&fit=crop',
+    url: null,
     titleEn: 'Baitul Maal Support',
     titleAr: 'تنظيم بيت المال',
     location: 'Al-Vazarat',

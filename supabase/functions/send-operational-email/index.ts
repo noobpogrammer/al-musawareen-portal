@@ -14,9 +14,30 @@ const ALLOWED_NOTIFICATION_TYPES = [
   "registration_pending_admin",
   "registration_approved",
   "registration_rejected",
+  "assignment_deleted",
+  "shot_report_submitted",
+  "shot_report_resubmitted",
+  "miqaat_response",
+  "sharaf_removed",
+  "member_access_updated",
+  "member_profile_updated",
 ] as const;
 
 type NotificationType = (typeof ALLOWED_NOTIFICATION_TYPES)[number];
+
+const CHANGE_NOTIFICATION_TYPES = [
+  "assignment_deleted", "shot_report_submitted", "shot_report_resubmitted",
+  "miqaat_response", "sharaf_removed", "member_access_updated", "member_profile_updated",
+] as const;
+type ChangeNotificationType = (typeof CHANGE_NOTIFICATION_TYPES)[number];
+function isChangeNotification(type: NotificationType): type is ChangeNotificationType {
+  return (CHANGE_NOTIFICATION_TYPES as readonly string[]).includes(type);
+}
+
+function isDatabaseNotification(type: NotificationType): boolean {
+  return isChangeNotification(type) || type === "assignment_graded" ||
+    type === "sharaf_updated" || type === "coverage_request_received";
+}
 
 type TemplateData = Record<string, string | number | boolean | null | undefined>;
 
@@ -43,14 +64,53 @@ interface RenderedTemplate {
   text: string;
 }
 
-const jsonHeaders = {
-  "Content-Type": "application/json; charset=utf-8",
-};
+const ALLOWED_CORS_HEADERS =
+  "authorization, apikey, content-type, x-client-info, x-registration-webhook-secret";
 
-function json(status: number, body: Record<string, unknown>) {
+const ALLOWED_ORIGINS = [
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+];
+
+const configuredFrontendOrigin = Deno.env.get("FRONTEND_ORIGIN")?.trim();
+if (configuredFrontendOrigin) {
+  try {
+    const parsedOrigin = new URL(configuredFrontendOrigin);
+    if (
+      parsedOrigin.origin === configuredFrontendOrigin &&
+      (parsedOrigin.protocol === "http:" || parsedOrigin.protocol === "https:")
+    ) {
+      ALLOWED_ORIGINS.push(configuredFrontendOrigin);
+    } else {
+      console.error("FRONTEND_ORIGIN must be an exact HTTP(S) origin.");
+    }
+  } catch {
+    console.error("FRONTEND_ORIGIN must be an exact HTTP(S) origin.");
+  }
+}
+
+function getCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get("Origin");
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Headers": ALLOWED_CORS_HEADERS,
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Vary": "Origin",
+  };
+
+  if (origin && ALLOWED_ORIGINS.includes(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+  }
+
+  return headers;
+}
+
+function json(req: Request, status: number, body: Record<string, unknown>) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: jsonHeaders,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...getCorsHeaders(req),
+    },
   });
 }
 
@@ -109,13 +169,65 @@ function baseTemplate(title: string, bodyHtml: string, bodyText: string): Render
   };
 }
 
+function detailTemplate(title: string, introduction: string, details: [string, string][], ending = "Please check the portal."): RenderedTemplate {
+  const rows = details.filter(([, value]) => value.trim().length > 0);
+  return baseTemplate(title,
+    `<p>${escapeHtml(introduction)}</p><table role="presentation">${rows.map(([label, value]) =>
+      `<tr><td style="padding:4px 12px 4px 0;vertical-align:top;"><strong>${escapeHtml(label)}</strong></td><td style="padding:4px 0;white-space:pre-line;">${escapeHtml(value)}</td></tr>`).join("")}</table><p>${escapeHtml(ending)}</p>`,
+    `${introduction}\n${rows.map(([label, value]) => `${label}: ${value}`).join("\n")}\n${ending}`);
+}
+
+function renderChangeTemplate(type: ChangeNotificationType, data: TemplateData, admin = false, affected = ""): RenderedTemplate {
+  const member = affected || textValue(data, "memberName", "the member");
+  const assignment = textValue(data, "assignment", "Assignment");
+  switch (type) {
+    case "assignment_deleted":
+      return detailTemplate("Assignment Deleted — Al Musawareen",
+        admin ? `An assignment for ${member} has been deleted.` : "Your assignment has been deleted and no longer requires action.",
+        [["Assignment", assignment], ["Date", textValue(data, "date")], ["Zone", textValue(data, "zone")]],
+        "Submitted reports, grades, stars and historical performance have been preserved. Please check the portal.");
+    case "shot_report_submitted":
+    case "shot_report_resubmitted": {
+      const action = type === "shot_report_submitted" ? "submitted" : "resubmitted";
+      return detailTemplate(`Shot Report ${action === "submitted" ? "Submitted" : "Resubmitted"} — Al Musawareen`,
+        admin ? `${member} has ${action} a shot report.` : `Your shot report has been ${action} successfully.`,
+        [["Assignment", assignment], ["Submission method", textValue(data, "submissionMethod")], ["Submitted at", textValue(data, "submittedAt")]]);
+    }
+    case "miqaat_response":
+      return detailTemplate("Miqaat Request Response — Al Musawareen",
+        admin ? `${member} has ${textValue(data, "response")} a Miqaat request.` : `Your Miqaat request response has been recorded: ${textValue(data, "response")}.`,
+        [["Miqaat", textValue(data, "miqaat")], ["Dates", textValue(data, "date")], ["Decline reason", textValue(data, "declineReason")]]);
+    case "sharaf_removed":
+      return detailTemplate("Sharaf Allocation Removed — Al Musawareen",
+        admin ? `A Sharaf allocation for ${member} has been removed.` : "Your Sharaf allocation has been removed.",
+        [["Event", textValue(data, "event")], ["Date", textValue(data, "date")], ["Location", textValue(data, "location")]]);
+    case "member_access_updated":
+      return detailTemplate("Roles and Permissions Updated — Al Musawareen",
+        admin ? `Roles or permissions for ${member} have changed.` : "Your portal roles or permissions have changed.",
+        [["Roles", textValue(data, "roles")], ["Enabled permissions", textValue(data, "permissions", "None")]]);
+    case "member_profile_updated":
+      return detailTemplate("Profile Updated — Al Musawareen",
+        admin ? `Profile details for ${member} have changed.` : "Your profile details have been updated.",
+        [["Changed fields", textValue(data, "changedFields")]]);
+  }
+}
+
+function assignmentDetails(data: TemplateData): [string, string][] {
+  return [["Miqaat", textValue(data, "assignment")], ["Date", textValue(data, "date")],
+    ["From", textValue(data, "fromTime")], ["To", textValue(data, "toTime")],
+    ["Zone", textValue(data, "zone")], ["Touch points", textValue(data, "topics")],
+    ["Data copying deadline", textValue(data, "copyingDeadline")], ["Notes", textValue(data, "notes")]];
+}
+
 function renderTemplate(type: NotificationType, data: TemplateData): RenderedTemplate {
+  if (isChangeNotification(type)) return renderChangeTemplate(type, data);
   switch (type) {
     case "assignment_created":
-      return baseTemplate(
+      return detailTemplate(
         "New Al Musawareen Assignment",
-        '<p style="margin:0;">You have a new assignment. Please check the portal.</p>',
-        "You have a new assignment. Please check the portal.",
+        "You have a new assignment.",
+        assignmentDetails(data),
+        "Please sign in to the portal to review your assignment and accept or decline.",
       );
 
     case "assignment_updated": {
@@ -241,7 +353,11 @@ function renderTemplate(type: NotificationType, data: TemplateData): RenderedTem
   }
 }
 
-const OPERATIONAL_FROM = "Al Musawareen <admin@theelmserver.com>";
+// Configure a bare mailbox, not a display-name/header value. The authenticated
+// Titan account must own the sender address.
+const OPERATIONAL_SENDER = (
+  Deno.env.get("OPERATIONAL_FROM_EMAIL") ?? "admin@almusawereen.com"
+).trim().toLowerCase();
 const MAX_RECIPIENTS = 50;
 
 function normalizeItsNumbers(value: unknown): string[] {
@@ -294,13 +410,15 @@ function renderAdminCopy(
   affectedMembers: MemberRecipient[],
 ): RenderedTemplate {
   const affected = recipientSummary(affectedMembers);
+  if (isChangeNotification(type)) return renderChangeTemplate(type, data, true, affectedMembers.length ? affected : textValue(data, "memberName"));
 
   switch (type) {
     case "assignment_created":
-      return baseTemplate(
+      return detailTemplate(
         "Assignment Created — Al Musawareen",
-        `<p style="margin:0;">A new assignment has been created for <strong>${escapeHtml(affected)}</strong>. Please check the portal.</p>`,
-        `A new assignment has been created for ${affected}. Please check the portal.`,
+        `A new assignment has been created for ${affected}.`,
+        [...assignmentDetails(data),
+          ["Assigned members", affectedMembers.map(m => `${m.full_name || "Member"} (ITS: ${m.its_id})`).join(", ")]],
       );
 
     case "assignment_updated": {
@@ -378,7 +496,7 @@ async function sendWithSmtp(
 ): Promise<{ ok: true; id: string | null } | { ok: false; error: string }> {
   try {
     const result = await transporter.sendMail({
-      from: OPERATIONAL_FROM,
+      from: { name: "Al Musawareen", address: OPERATIONAL_SENDER },
       to: recipientEmail,
       subject: rendered.subject,
       html: rendered.html,
@@ -395,56 +513,41 @@ async function sendWithSmtp(
   }
 }
 
-Deno.serve(async (req: Request) => {
+Deno.serve((req: Request) => handleOperationalEmailRequest(req).catch((error) => {
+  console.error("Unhandled operational email request failure.", error);
+  return json(req, 500, { error: "Internal server error" });
+}));
+
+async function handleOperationalEmailRequest(req: Request): Promise<Response> {
+  if (req.method === "OPTIONS") {
+    const origin = req.headers.get("Origin");
+    const allowed = origin !== null && ALLOWED_ORIGINS.includes(origin);
+    return new Response(null, {
+      status: allowed ? 204 : 403,
+      headers: getCorsHeaders(req),
+    });
+  }
+
   if (req.method !== "POST") {
-    return json(405, { error: "Method not allowed" });
+    return json(req, 405, { error: "Method not allowed" });
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY");
   const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const smtpHost = Deno.env.get("SMTP_HOST") || "smtp.titan.email";
-  const smtpPort = Number(Deno.env.get("SMTP_PORT") || "587");
-  const smtpUser = Deno.env.get("SMTP_USER");
-  const smtpPassword = Deno.env.get("SMTP_PASSWORD");
   const registrationWebhookSecret = Deno.env.get("REGISTRATION_WEBHOOK_SECRET");
 
-  if (
-    !supabaseUrl ||
-    !supabaseAnonKey ||
-    !supabaseServiceRoleKey ||
-    !smtpUser ||
-    !smtpPassword ||
-    !registrationWebhookSecret ||
-    !Number.isInteger(smtpPort) ||
-    smtpPort <= 0
-  ) {
+  if (!supabaseUrl || !supabaseAnonKey || !supabaseServiceRoleKey) {
     console.error("Missing or invalid required Edge Function environment variables.");
-    return json(500, { error: "Server configuration error" });
+    return json(req, 500, { error: "Server configuration error" });
   }
-
-  if (smtpUser.toLowerCase() !== "admin@theelmserver.com") {
-    console.error("SMTP_USER does not match the approved operational sender.");
-    return json(500, { error: "Server configuration error" });
-  }
-
-  const smtpTransport = nodemailer.createTransport({
-    host: smtpHost,
-    port: smtpPort,
-    secure: smtpPort === 465,
-    requireTLS: smtpPort === 587,
-    auth: {
-      user: smtpUser,
-      pass: smtpPassword,
-    },
-  });
 
   let payload: OperationalEmailRequest;
 
   try {
     payload = await req.json();
   } catch {
-    return json(400, { error: "Invalid JSON body" });
+    return json(req, 400, { error: "Invalid JSON body" });
   }
 
   const notificationType = payload.notificationType;
@@ -453,7 +556,7 @@ Deno.serve(async (req: Request) => {
     !notificationType ||
     !ALLOWED_NOTIFICATION_TYPES.includes(notificationType as NotificationType)
   ) {
-    return json(400, {
+    return json(req, 400, {
       error: "Invalid notification type",
       allowedNotificationTypes: ALLOWED_NOTIFICATION_TYPES,
     });
@@ -466,6 +569,11 @@ Deno.serve(async (req: Request) => {
     typeof internalSecret === "string" &&
     internalSecret.length > 0 &&
     internalSecret === registrationWebhookSecret;
+  const isInternalChangeCall = isDatabaseNotification(typedNotificationType) &&
+    Boolean(registrationWebhookSecret) && internalSecret === registrationWebhookSecret;
+  if (isDatabaseNotification(typedNotificationType) && !isInternalChangeCall) {
+    return json(req, 403, { error: "Server authentication required for change notifications" });
+  }
 
   const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
     auth: {
@@ -476,15 +584,15 @@ Deno.serve(async (req: Request) => {
 
   let callerMember: MemberRecipient | null = null;
 
-  if (!isInternalRegistrationCall) {
+  if (!isInternalRegistrationCall && !isInternalChangeCall) {
     const authorization = req.headers.get("Authorization");
     if (!authorization?.startsWith("Bearer ")) {
-      return json(401, { error: "Authentication required" });
+      return json(req, 401, { error: "Authentication required" });
     }
 
     const accessToken = authorization.slice("Bearer ".length).trim();
     if (!accessToken) {
-      return json(401, { error: "Authentication required" });
+      return json(req, 401, { error: "Authentication required" });
     }
 
     const callerClient = createClient(supabaseUrl, supabaseAnonKey, {
@@ -505,7 +613,7 @@ Deno.serve(async (req: Request) => {
     } = await callerClient.auth.getUser(accessToken);
 
     if (userError || !user) {
-      return json(401, { error: "Invalid authentication" });
+      return json(req, 401, { error: "Invalid authentication" });
     }
 
     const { data: resolvedCaller, error: memberError } = await adminClient
@@ -516,11 +624,11 @@ Deno.serve(async (req: Request) => {
 
     if (memberError) {
       console.error("Could not resolve caller authorization.");
-      return json(500, { error: "Authorization check failed" });
+      return json(req, 500, { error: "Authorization check failed" });
     }
 
     if (!resolvedCaller) {
-      return json(403, { error: "Member profile required" });
+      return json(req, 403, { error: "Member profile required" });
     }
 
     callerMember = resolvedCaller as MemberRecipient;
@@ -537,9 +645,64 @@ Deno.serve(async (req: Request) => {
 
   const memberCallableType = typedNotificationType === "assignment_response_admin";
 
-  if (!isInternalRegistrationCall && !isApprovedAdmin && !memberCallableType) {
-    return json(403, { error: "Approved admin access required" });
+  if (!isInternalRegistrationCall && !isInternalChangeCall && !isApprovedAdmin && !memberCallableType) {
+    return json(req, 403, { error: "Approved admin access required" });
   }
+
+  // Resolve assignment details from the saved row, not client-provided email text.
+  if (typedNotificationType === "assignment_created") {
+    if (!textValue(data, "assignmentId")) {
+      return json(req, 400, { error: "assignmentId is required to send complete assignment details" });
+    }
+    const { data: assignment, error } = await adminClient.from("assignments")
+      .select("id, miqaat_name, date, from_time, to_time, zone, topics, data_copying_deadline_date, data_copying_deadline_time, notes, assigned_users")
+      .eq("id", textValue(data, "assignmentId")).is("deleted_at", null).maybeSingle();
+    if (error || !assignment) return json(req, 404, { error: "Active assignment not found" });
+    payload.recipientItsNumbers = assignment.assigned_users || [];
+    data = {
+      assignment: assignment.miqaat_name || "Assignment", date: assignment.date,
+      fromTime: assignment.from_time || "Not specified", toTime: assignment.to_time || "Not specified",
+      zone: assignment.zone || "Not specified",
+      topics: Array.isArray(assignment.topics) ? assignment.topics.map(String).join(", ") : String(assignment.topics || "Not specified"),
+      copyingDeadline: [assignment.data_copying_deadline_date, assignment.data_copying_deadline_time].filter(Boolean).join(" ") || "Not specified",
+      notes: assignment.notes || "None",
+    };
+  }
+
+  const smtpHost = Deno.env.get("SMTP_HOST") || "smtp.titan.email";
+  const smtpPort = Number(Deno.env.get("SMTP_PORT") || "587");
+  const smtpUser = Deno.env.get("SMTP_USER")?.trim();
+  const smtpPassword = Deno.env.get("SMTP_PASSWORD");
+
+  if (
+    !smtpUser ||
+    !smtpPassword ||
+    !Number.isInteger(smtpPort) ||
+    smtpPort <= 0 ||
+    smtpPort > 65535
+  ) {
+    console.error("Missing or invalid SMTP configuration.");
+    return json(req, 500, { error: "Email service configuration error" });
+  }
+
+  if (
+    !/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(OPERATIONAL_SENDER) ||
+    smtpUser.toLowerCase() !== OPERATIONAL_SENDER
+  ) {
+    console.error("SMTP_USER does not match the approved operational sender.");
+    return json(req, 500, { error: "Email service configuration error" });
+  }
+
+  const smtpTransport = nodemailer.createTransport({
+    host: smtpHost,
+    port: smtpPort,
+    secure: smtpPort === 465,
+    requireTLS: smtpPort === 587,
+    auth: {
+      user: smtpUser,
+      pass: smtpPassword,
+    },
+  });
 
   let affectedRecipients: MemberRecipient[] = [];
   let adminRecipients: MemberRecipient[] = [];
@@ -551,7 +714,7 @@ Deno.serve(async (req: Request) => {
 
   if (staffError) {
     console.error("Could not resolve staff notification recipients.");
-    return json(500, { error: "Recipient resolution failed" });
+    return json(req, 500, { error: "Recipient resolution failed" });
   }
 
   const approvedStaffMembers = (approvedStaff || []) as MemberRecipient[];
@@ -559,12 +722,12 @@ Deno.serve(async (req: Request) => {
 
   if (typedNotificationType === "registration_pending_admin") {
     if (!isInternalRegistrationCall) {
-      return json(403, { error: "Server authentication required for pending registration notifications" });
+      return json(req, 403, { error: "Server authentication required for pending registration notifications" });
     }
 
     const memberId = typeof payload.memberId === "string" ? payload.memberId.trim() : "";
     if (!memberId) {
-      return json(400, { error: "memberId is required" });
+      return json(req, 400, { error: "memberId is required" });
     }
 
     const { data: pendingMember, error: pendingMemberError } = await adminClient
@@ -575,11 +738,11 @@ Deno.serve(async (req: Request) => {
 
     if (pendingMemberError) {
       console.error("Could not resolve pending registration.");
-      return json(500, { error: "Registration lookup failed" });
+      return json(req, 500, { error: "Registration lookup failed" });
     }
 
     if (!pendingMember || pendingMember.status !== "pending") {
-      return json(409, { error: "Pending registration not found" });
+      return json(req, 409, { error: "Pending registration not found" });
     }
 
     data = {
@@ -590,12 +753,12 @@ Deno.serve(async (req: Request) => {
     adminRecipients = approvedStaffMembers.filter(canApproveOnboarding);
   } else if (typedNotificationType === "assignment_response_admin") {
     if (!caller || caller.status !== "approved") {
-      return json(403, { error: "Approved member access required" });
+      return json(req, 403, { error: "Approved member access required" });
     }
 
     const assignmentId = textValue(data, "assignmentId");
     if (!assignmentId) {
-      return json(400, { error: "assignmentId is required" });
+      return json(req, 400, { error: "assignmentId is required" });
     }
 
     const { data: assignment, error: assignmentError } = await adminClient
@@ -605,7 +768,7 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (assignmentError || !assignment) {
-      return json(404, { error: "Assignment not found" });
+      return json(req, 404, { error: "Assignment not found" });
     }
 
     const assignedUsers = Array.isArray(assignment.assigned_users)
@@ -617,12 +780,12 @@ Deno.serve(async (req: Request) => {
         : {};
 
     if (!assignedUsers.includes(caller.its_id)) {
-      return json(403, { error: "Caller is not assigned to this assignment" });
+      return json(req, 403, { error: "Caller is not assigned to this assignment" });
     }
 
     const response = String(memberStatuses[caller.its_id] || "");
     if (response !== "accepted" && response !== "declined") {
-      return json(409, { error: "No accepted or declined response is recorded" });
+      return json(req, 409, { error: "No accepted or declined response is recorded" });
     }
 
     data = {
@@ -638,7 +801,7 @@ Deno.serve(async (req: Request) => {
     const itsNumbers = normalizeItsNumbers(payload.recipientItsNumbers);
 
     if (itsNumbers.length === 0) {
-      return json(400, {
+      return json(req, 400, {
         error: "At least one valid 8-digit recipient ITS number is required",
       });
     }
@@ -650,7 +813,7 @@ Deno.serve(async (req: Request) => {
 
     if (recipientError) {
       console.error("Could not resolve operational email recipients.");
-      return json(500, { error: "Recipient resolution failed" });
+      return json(req, 500, { error: "Recipient resolution failed" });
     }
 
     affectedRecipients = (memberRecipients || []) as MemberRecipient[];
@@ -677,7 +840,7 @@ Deno.serve(async (req: Request) => {
   );
 
   if (affectedDeliverable.length === 0 && adminDeliverable.length === 0) {
-    return json(422, { error: "No deliverable member email addresses were found" });
+    return json(req, 422, { error: "No deliverable member email addresses were found" });
   }
 
   const memberTemplate = renderTemplate(typedNotificationType, data);
@@ -709,6 +872,10 @@ Deno.serve(async (req: Request) => {
 
   const succeeded = deliveries.filter((delivery) => delivery.ok);
   const failed = deliveries.filter((delivery) => !delivery.ok);
+  console.info("Operational email delivery result.", {
+    notificationType: typedNotificationType, attempted: deliveries.length,
+    sent: succeeded.length, failed: failed.length,
+  });
 
   if (failed.length > 0) {
     console.error("One or more operational emails failed to send.", {
@@ -718,7 +885,7 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  return json(failed.length > 0 ? 207 : 200, {
+  return json(req, failed.length > 0 ? 207 : 200, {
     ok: failed.length === 0,
     notificationType: typedNotificationType,
     attempted: deliveries.length,
@@ -728,4 +895,4 @@ Deno.serve(async (req: Request) => {
       .map((delivery) => ("id" in delivery ? delivery.id : null))
       .filter(Boolean),
   });
-});
+}
